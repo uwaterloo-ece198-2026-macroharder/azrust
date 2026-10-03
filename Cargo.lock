@@ -558,6 +558,7 @@ dependencies = [
  "cf-turnstile",
  "chrono",
  "csv",
+ "dotenvy",
  "futures-util",
  "rand 0.10.3",
  "reqwest",

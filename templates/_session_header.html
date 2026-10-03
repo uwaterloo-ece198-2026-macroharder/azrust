@@ -1,0 +1,60 @@
+<!-- Session control bar fragment. Rendered inside grid.html on full loads
+     and returned alone by POST /sessions/{id}/block for htmx swaps
+     (hx-target="#session-header" hx-swap="outerHTML"), so the response
+     must contain exactly this element — never a full page. -->
+<header
+    id="session-header"
+    class="backdrop-blur bg-white/80 p-3 flex gap-3 items-center"
+>
+    <span class="block-badge">{{ block }}</span
+    ><span class="flex-1"
+        >Started
+        <time data-started="{{ started_iso }}">{{ started }}</time> (<span
+            id="elapsed"
+            >0:00</span
+        >
+        elapsed)</span
+    ><span id="live-count">{{ live_count }} live</span
+    ><span class="block-buttons grid grid-cols-2 gap-0.5"
+        ><button
+            class="btn btn-ghost btn-sm"
+            hx-post="/sessions/{{ sid }}/block"
+            hx-vals='{"block":"warmup"}'
+            hx-target="#session-header"
+            hx-swap="outerHTML"
+        >
+            Warm-up</button
+        ><button
+            class="btn btn-ghost btn-sm"
+            hx-post="/sessions/{{ sid }}/block"
+            hx-vals='{"block":"cardio"}'
+            hx-target="#session-header"
+            hx-swap="outerHTML"
+        >
+            Cardio</button
+        ><button
+            class="btn btn-ghost btn-sm"
+            hx-post="/sessions/{{ sid }}/block"
+            hx-vals='{"block":"strength"}'
+            hx-target="#session-header"
+            hx-swap="outerHTML"
+        >
+            Strength</button
+        ><button
+            class="btn btn-ghost btn-sm"
+            hx-post="/sessions/{{ sid }}/block"
+            hx-vals='{"block":"cooldown"}'
+            hx-target="#session-header"
+            hx-swap="outerHTML"
+        >
+            Cool-down
+        </button></span
+    >
+    <form
+        method="post"
+        action="/sessions/{{ sid }}/end"
+        onsubmit="return confirm('End session?');"
+    >
+        <button class="btn btn-danger">End session</button>
+    </form>
+</header>

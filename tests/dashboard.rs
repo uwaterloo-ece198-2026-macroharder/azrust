@@ -29,8 +29,12 @@ async fn pool() -> sqlx::PgPool {
 }
 
 async fn serve(pool: sqlx::PgPool) -> String {
+    serve_with(pool, Verifier::disabled()).await
+}
+
+async fn serve_with(pool: sqlx::PgPool, turnstile: Verifier) -> String {
     let mut st = AppState::new(pool);
-    st.turnstile = Verifier::disabled();
+    st.turnstile = turnstile;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     tokio::spawn(axum::serve(listener, router(st)).into_future());
@@ -83,15 +87,106 @@ async fn isolated() -> (String, sqlx::PgPool) {
 }
 
 #[tokio::test]
-async fn login_page_renders_widget_and_errors() {
+async fn app_header_persists_across_routes() {
+    let pool = pool().await;
+    let addr = serve(pool.clone()).await;
+    staff(&pool, "dash-head-01", "instructor").await;
+    let cookie = cookie_for(&addr, "dash-head-01").await;
+    let c = client();
+    let pid: i64 = sqlx::query_scalar("SELECT id FROM participants WHERE code='P-0001'")
+        .fetch_one(&pool).await.unwrap();
+    let sid: i64 = sqlx::query_scalar("SELECT id FROM sessions WHERE ended_at IS NULL LIMIT 1")
+        .fetch_one(&pool).await.unwrap();
+    let routes = vec![
+        "/".to_string(),
+        "/sessions".to_string(),
+        format!("/sessions/{sid}"),
+        format!("/participants/{pid}"),
+        "/admin/participants".to_string(),
+        "/admin/devices".to_string(),
+        "/admin/staff".to_string(),
+        "/volunteer".to_string(),
+    ];
+    for path in &routes {
+        let res = c.get(format!("http://{addr}{path}")).header("cookie", cookie.clone())
+            .send().await.unwrap();
+        assert_eq!(res.status(), 200, "{path} loads");
+        let html = res.text().await.unwrap();
+        assert!(html.contains("id=\"app-header\""), "{path} keeps the header bar");
+        for link in ["/", "/sessions", "/volunteer", "/admin/participants", "/admin/devices", "/admin/staff"] {
+            assert!(html.contains(&format!("href=\"{link}\"")), "{path} nav links {link}");
+        }
+        assert!(html.contains("action=\"/logout\""), "{path} offers logout");
+        assert!(html.contains("aria-current"), "{path} ships the active-route marker");
+    }
+    // Logged-out login page stays bare: no header, no logout.
+    let html = c.get(format!("http://{addr}/login")).send().await.unwrap()
+        .text().await.unwrap();
+    assert!(!html.contains("id=\"app-header\""), "login has no app header");
+}
+
+#[tokio::test]
+async fn block_swap_returns_fragment_not_full_page() {
+    let pool = pool().await;
+    let addr = serve(pool.clone()).await;
+    staff(&pool, "dash-block-01", "instructor").await;
+    let cookie = cookie_for(&addr, "dash-block-01").await;
+    let sid: i64 = sqlx::query_scalar("SELECT id FROM sessions WHERE ended_at IS NULL LIMIT 1")
+        .fetch_one(&pool).await.unwrap();
+    let c = client();
+    // htmx swap: fragment only — exactly one session header, no bulk bar.
+    let html = c.post(format!("http://{addr}/sessions/{sid}/block"))
+        .header("cookie", cookie.clone())
+        .header("HX-Request", "true")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body("block=strength")
+        .send().await.unwrap().text().await.unwrap();
+    assert_eq!(html.matches("id=\"session-header\"").count(), 1, "single header fragment");
+    assert!(html.contains("strength"), "new block rendered");
+    assert!(!html.contains("bulk-bar"), "no bulk bar in fragment");
+    assert!(!html.contains("<html"), "no full page in fragment");
+    // plain post keeps the redirect.
+    let res = c.post(format!("http://{addr}/sessions/{sid}/block"))
+        .header("cookie", cookie)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body("block=cardio")
+        .send().await.unwrap();
+    assert_eq!(res.status(), 303);
+}
+
+#[tokio::test]
+async fn static_assets_are_served() {
+    let pool = pool().await;
+    let addr = serve(pool).await;
+    let c = client();
+    for path in [
+        "/static/vendor/tailwind-browser.js",
+        "/static/vendor/htmx.min.js",
+        "/static/vendor/htmx-ext-sse.js",
+        "/static/vendor/vue.esm-browser.js",
+        "/static/chart.js",
+    ] {
+        let res = c.get(format!("http://{addr}{path}")).send().await.unwrap();
+        assert_eq!(res.status(), 200, "{path} served");
+    }
+    assert_eq!(
+        c.get(format!("http://{addr}/static/nope.js")).send().await.unwrap().status(),
+        404,
+        "unknown static file is 404"
+    );
+}
+
+#[tokio::test]
+async fn login_page_omits_turnstile_when_disabled() {
     let pool = pool().await;
     let addr = serve(pool).await;
     let c = client();
     let html = c.get(format!("http://{addr}/login")).send().await.unwrap()
         .text().await.unwrap();
-    assert!(html.contains("cf-turnstile"), "widget present");
+    assert!(!html.contains("challenges.cloudflare.com"), "no CF SDK when disabled");
+    assert!(!html.contains("cf-turnstile"), "no widget when disabled");
     assert!(html.contains("/login"), "posts to login");
-    // failed login re-renders with an error banner (still 401)
+    // failed login re-renders with an error banner (still 401, still no CF)
     let res = c.post(format!("http://{addr}/login"))
         .header("content-type", "application/x-www-form-urlencoded")
         .body("username=nobody&password=nope&turnstile_token=x")
@@ -100,6 +195,18 @@ async fn login_page_renders_widget_and_errors() {
     let html = res.text().await.unwrap();
     assert!(!html.contains("\"code\""), "HTML error, not JSON");
     assert!(html.to_lowercase().contains("invalid") || html.to_lowercase().contains("error"));
+    assert!(!html.contains("challenges.cloudflare.com"), "error page has no CF SDK");
+}
+
+#[tokio::test]
+async fn login_page_renders_widget_when_enabled() {
+    let pool = pool().await;
+    // Live verifier, but only GETs: rendering never verifies, so no network.
+    let addr = serve_with(pool, Verifier::live("test-secret".to_string())).await;
+    let html = client().get(format!("http://{addr}/login")).send().await.unwrap()
+        .text().await.unwrap();
+    assert!(html.contains("challenges.cloudflare.com"), "CF SDK present");
+    assert!(html.contains("cf-turnstile"), "widget present");
 }
 
 #[tokio::test]
@@ -139,6 +246,9 @@ async fn grid_needs_instructor_and_shows_live() {
     assert!(html.contains("sse-connect=\"/stream\""), "live stream hookup");
     assert!(html.contains("By need"), "sort toggle");
     assert!(html.contains("assignments/bulk"), "bulk assign form");
+    // start time is compact for display, full precision for the ticker
+    assert!(html.contains("data-started=\"20"), "ticker keeps ISO time");
+    assert_eq!(html.matches("+00:00").count(), 1, "no timezone clutter in display text");
 }
 
 #[tokio::test]

@@ -14,10 +14,12 @@ use axum::http::HeaderMap;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use sha2::{Digest, Sha256};
+use tower_http::services::ServeDir;
 
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
+        .nest_service("/static", ServeDir::new("static"))
         .route("/api/time", get(server_time))
         .route("/api/ingest", post(ingest_http::ingest))
         .route("/ws/device", get(device_ws::device_ws))

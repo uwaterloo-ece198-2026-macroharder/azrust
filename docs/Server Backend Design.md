@@ -84,7 +84,7 @@ flowchart LR
 - **Language and framework:** Rust, axum, tokio.
 - **Database:** PostgreSQL 18 (persistence for everything).
 - **Live state:** in memory inside the server process (latest state per participant, plus attention score).
-- **Dashboard:** server-rendered HTML (askama), htmx with the SSE extension, Tailwind CSS (CLI v4 build to `static/app.css`).
+- **Dashboard:** server-rendered HTML (askama), htmx with the SSE extension, Tailwind CSS (vendored browser build `static/vendor/tailwind-browser.js`, no build step).
 - **Interactive parts:** Vue "islands" mounted outside any `hx-swap` target, fed by JSON endpoints. All JS vendored under `static/vendor` (no runtime CDN, offline-demo safe).
 - **Bot protection:** Cloudflare Turnstile on `POST /login`, `POST /api/auth/register`, and `POST /api/auth/login`.
 

@@ -3,24 +3,25 @@
     <head>
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width,initial-scale=1" />
-        <link rel="stylesheet" href="/static/app.css" />
+        {% include "_tw.html" %}
         <title>Sessions — Azrust</title>
     </head>
-    <body class="bg-gray-100">
+    <body>
+        {% include "_header.html" %}
         <main class="max-w-3xl mx-auto p-4">
-            <p><a href="/">Back to grid</a></p>
             <h1>Sessions</h1>
             <form method="post" action="/sessions">
-                <select name="block">
+                <select name="block" class="field" aria-label="Block">
                     <option value="warmup">warmup</option>
                     <option value="cardio">cardio</option>
                     <option value="strength">strength</option>
                     <option value="cooldown">cooldown</option></select
-                ><input name="notes" placeholder="notes" /><button>
+                ><input name="notes" class="field" placeholder="notes" aria-label="Session notes" /><button class="btn btn-primary">
                     Start session
                 </button>
             </form>
-            <table>
+            <div class="tbl-wrap">
+            <table class="tbl">
                 <thead>
                     <tr>
                         <th>ID</th>
@@ -42,6 +43,7 @@
                     {% endfor %}
                 </tbody>
             </table>
+            </div>
         </main>
     </body>
 </html>

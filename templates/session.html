@@ -3,16 +3,17 @@
     <head>
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width,initial-scale=1" />
-        <link rel="stylesheet" href="/static/app.css" />
+        {% include "_tw.html" %}
         <title>Session {{ sid }} — Azrust</title>
     </head>
-    <body class="bg-gray-100">
+    <body>
+        {% include "_header.html" %}
         <main class="max-w-4xl mx-auto p-4">
-            <p><a href="/sessions">All sessions</a></p>
             <h1>Session {{ sid }}</h1>
             <section>
                 <h2>Summary (assigned vs. done)</h2>
-                <table>
+                <div class="tbl-wrap">
+                <table class="tbl">
                     <thead>
                         <tr>
                             <th>Code</th>
@@ -46,6 +47,7 @@
                         {% endfor %}
                     </tbody>
                 </table>
+                </div>
             </section>
             <section>
                 <h2>Advisory summary</h2>
@@ -60,11 +62,12 @@
                 <h2>Export</h2>
                 <p>
                     <a
+                        class="btn btn-ghost"
                         href="/api/sessions/{{ sid }}/export?format=json"
                         download
                         >JSON</a
                     >
-                    <a href="/api/sessions/{{ sid }}/export?format=csv" download
+                    <a class="btn btn-ghost" href="/api/sessions/{{ sid }}/export?format=csv" download
                         >CSV</a
                     >
                 </p>

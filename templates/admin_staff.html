@@ -3,24 +3,28 @@
     <head>
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width,initial-scale=1" />
-        <link rel="stylesheet" href="/static/app.css" />
+        {% include "_tw.html" %}
         <title>Staff — Azrust</title>
     </head>
-    <body class="bg-gray-100">
+    <body>
+        {% include "_header.html" %}
         <main class="max-w-3xl mx-auto p-4">
             <h1>Staff</h1>
             <form method="post" action="/admin/staff">
-                <input name="username" placeholder="username" required /><input
+                <input name="username" class="field" placeholder="username" aria-label="Username" required /><input
+                    class="field"
                     name="password"
                     type="password"
                     placeholder="password"
+                    aria-label="Password"
                     required
-                /><select name="role">
+                /><select name="role" class="field" aria-label="Role">
                     <option value="instructor">instructor</option>
                     <option value="volunteer">volunteer</option></select
-                ><button>Create</button>
+                ><button class="btn btn-primary">Create</button>
             </form>
-            <table>
+            <div class="tbl-wrap">
+            <table class="tbl">
                 <thead>
                     <tr>
                         <th>Username</th>
@@ -36,6 +40,7 @@
                     {% endfor %}
                 </tbody>
             </table>
+            </div>
         </main>
     </body>
 </html>

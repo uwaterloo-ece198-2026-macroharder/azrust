@@ -15,15 +15,10 @@
     <div class="battery">{{ battery }}</div>
     <div class="stale-note">{{ stale_note }}</div>
     <div class="ops">
-        <input type="checkbox" class="bulk-pick" data-pid="{{ pid }}" title="Select for group assign" />
-        <button
-            hx-get="/participants/{{ pid }}"
-            hx-target="body"
-            hx-push-url="true"
-        >
-            Detail</button
-        ><button hx-post="/participants/{{ pid }}/zone">Zone</button
-        ><button hx-post="/participants/{{ pid }}/assign">Assign</button>
+        <input type="checkbox" class="bulk-pick" data-pid="{{ pid }}" title="Select for group assign" aria-label="Select {{ code }} for group assign" />
+        <a class="btn btn-ghost" href="/participants/{{ pid }}">Detail</a
+        ><button class="btn btn-ghost" hx-post="/participants/{{ pid }}/zone">Zone</button
+        ><button class="btn btn-ghost" hx-post="/participants/{{ pid }}/assign">Assign</button>
     </div>
     <form
         class="zone-form hidden"
@@ -31,10 +26,13 @@
         hx-target="#card-{{ pid }}"
         hx-swap="outerHTML"
     >
-        <input name="low_bpm" type="number" /><input
+        <input class="field" name="low_bpm" type="number" aria-label="Low BPM" placeholder="low" /><input
+            class="field"
             name="high_bpm"
             type="number"
-        /><button>Set</button>
+            aria-label="High BPM"
+            placeholder="high"
+        /><button class="btn btn-primary">Set</button>
     </form>
     <form
         class="assign-form hidden"
@@ -42,10 +40,13 @@
         hx-target="#card-{{ pid }}"
         hx-swap="outerHTML"
     >
-        <input name="exercise" /><input
+        <input class="field" name="exercise" aria-label="Exercise" placeholder="exercise" /><input
+            class="field"
             name="target_reps"
             type="number"
-        /><button>Set</button>
+            aria-label="Target reps"
+            placeholder="reps"
+        /><button class="btn btn-primary">Set</button>
     </form>
     <div class="cmd-status"></div>
 </div>

@@ -24,6 +24,13 @@ impl Verifier {
         }
     }
 
+    /// Whether verification (and therefore the browser widget) is on.
+    /// When disabled, login pages must not reference Cloudflare at all —
+    /// no SDK script, no widget — so offline demos make zero external calls.
+    pub fn is_enabled(&self) -> bool {
+        self.secret.is_some()
+    }
+
     pub async fn verify(&self, token: &str) -> Result<(), String> {
         let Some(secret) = &self.secret else {
             return Ok(());

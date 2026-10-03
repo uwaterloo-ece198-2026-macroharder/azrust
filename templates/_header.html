@@ -1,0 +1,42 @@
+<!-- Persistent app header bar: brand + primary nav + logout.
+     Included by every authenticated page (full templates via the include
+     tag, Rust-rendered pages via page_shell embedding this same file), so
+     route navigation never loses the header. Enforcement stays server-side:
+     links a role may not use simply 403. -->
+<header id="app-header">
+    <a class="brand" href="/">Azrust</a>
+    <nav aria-label="Primary">
+        <a href="/">Live grid</a>
+        <a href="/sessions">Sessions</a>
+        <a href="/volunteer">Volunteer</a>
+        <a href="/admin/participants">Participants</a>
+        <a href="/admin/devices">Devices</a>
+        <a href="/admin/staff">Staff</a>
+    </nav>
+    <form method="post" action="/logout">
+        <button class="btn btn-ghost" type="submit">Log out</button>
+    </form>
+    <script>
+        // Mark the current route's nav link (aria-current) so users can
+        // tell where they are; the current page is then non-clickable.
+        (function () {
+            var path = location.pathname;
+            var best = null;
+            document
+                .querySelectorAll("#app-header nav a")
+                .forEach(function (a) {
+                    var href = a.getAttribute("href");
+                    var match =
+                        (href === "/" && path === "/") ||
+                        (href !== "/" &&
+                            (path === href || path.indexOf(href + "/") === 0));
+                    if (match) {
+                        best = a;
+                    }
+                });
+            if (best) {
+                best.setAttribute("aria-current", "page");
+            }
+        })();
+    </script>
+</header>

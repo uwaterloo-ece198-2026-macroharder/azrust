@@ -3,7 +3,7 @@
     <head>
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width,initial-scale=1" />
-        <link rel="stylesheet" href="/static/app.css" />
+        {% include "_tw.html" %}
         <title>Live grid — Azrust</title>
         <script src="/static/vendor/htmx.min.js"></script>
         <script src="/static/vendor/htmx-ext-sse.js"></script>
@@ -11,79 +11,32 @@
             { "imports": { "vue": "/static/vendor/vue.esm-browser.js" } }
         </script>
     </head>
-    <body class="bg-gray-100" hx-ext="sse">
-        <header
-            id="session-header"
-            class="sticky top-0 backdrop-blur bg-white/80 p-3 flex gap-3 items-center"
-        >
-            <span class="block-badge">{{ block }}</span
-            ><span
-                >Started
-                <time data-started="{{ started }}">{{ started }}</time> (<span
-                    id="elapsed"
-                    >0:00</span
-                >
-                elapsed)</span
-            ><span id="live-count">{{ live_count }} live</span
-            ><span class="block-buttons"
-                ><button
-                    hx-post="/sessions/{{ sid }}/block"
-                    hx-vals='{"block":"warmup"}'
-                    hx-target="#session-header"
-                    hx-swap="outerHTML"
-                >
-                    Warm-up</button
-                ><button
-                    hx-post="/sessions/{{ sid }}/block"
-                    hx-vals='{"block":"cardio"}'
-                    hx-target="#session-header"
-                    hx-swap="outerHTML"
-                >
-                    Cardio</button
-                ><button
-                    hx-post="/sessions/{{ sid }}/block"
-                    hx-vals='{"block":"strength"}'
-                    hx-target="#session-header"
-                    hx-swap="outerHTML"
-                >
-                    Strength</button
-                ><button
-                    hx-post="/sessions/{{ sid }}/block"
-                    hx-vals='{"block":"cooldown"}'
-                    hx-target="#session-header"
-                    hx-swap="outerHTML"
-                >
-                    Cool-down
-                </button></span
-            >
-            <form
-                method="post"
-                action="/sessions/{{ sid }}/end"
-                onsubmit="return confirm('End session?');"
-            >
-                <button>End session</button>
-            </form>
-            <a href="/sessions">Sessions</a
-            ><a href="/volunteer">Volunteer view</a>
-        </header>
+    <body hx-ext="sse">
+        {% include "_header.html" %}
+        {% include "_session_header.html" %}
+        <main class="max-w-7xl mx-auto p-4">
         <div class="controls">
             <label
                 >Sort
-                <select id="sort">
+                <select id="sort" class="field" aria-label="Sort cards">
                     <option value="stable">Stable</option>
                     <option value="need">By need</option>
                 </select></label
             >
             <form id="bulk-bar">
                 <input
+                    class="field"
                     name="exercise"
                     placeholder="exercise for checked cards"
+                    aria-label="Exercise for checked cards"
                     required
                 /><input
+                    class="field"
                     name="target_reps"
                     type="number"
                     placeholder="reps"
-                /><button type="submit">Assign to checked</button
+                    aria-label="Target reps"
+                /><button type="submit" class="btn btn-primary">Assign to checked</button
                 ><span id="bulk-result"></span>
             </form>
         </div>
@@ -95,6 +48,7 @@
         >
             {{ cards|safe }}
         </div>
+        </main>
         <script>
             var grid = document.getElementById("grid");
             document
@@ -124,8 +78,13 @@
             );
             setInterval(function () {
                 var s = Math.max(0, Math.floor((Date.now() - t0) / 1000));
+                var h = Math.floor(s / 3600);
+                var m = Math.floor((s % 3600) / 60);
+                var sec = s % 60;
                 document.getElementById("elapsed").textContent =
-                    Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+                    (h > 0 ? h + ":" + String(m).padStart(2, "0") : m) +
+                    ":" +
+                    String(sec).padStart(2, "0");
             }, 1000);
             document
                 .getElementById("bulk-bar")

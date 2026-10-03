@@ -44,10 +44,11 @@ fn set_session_cookie(token: &str, max_age: i64) -> String {
 
 /// Failed browser login re-renders the login page with an error banner
 /// (still 401) instead of a JSON error.
-fn login_error(message: &str) -> Response {
+fn login_error(message: &str, turnstile_enabled: bool) -> Response {
     use askama::Template;
     let html = LoginTemplate {
         sitekey: sitekey(),
+        turnstile_enabled,
         has_error: true,
         error: message.to_string(),
     }
@@ -70,10 +71,16 @@ pub async fn login(
     .await
     .map_err(|e| AppError::Internal(e.to_string()))?;
     let Some((user_id, role, hash)) = row else {
-        return Ok(login_error("Invalid username or password"));
+        return Ok(login_error(
+            "Invalid username or password",
+            state.turnstile.is_enabled(),
+        ));
     };
     if role != "instructor" && role != "volunteer" {
-        return Ok(login_error("Invalid username or password"));
+        return Ok(login_error(
+            "Invalid username or password",
+            state.turnstile.is_enabled(),
+        ));
     }
     // Argon2 takes ~0.5s; never block the executor with it.
     let pw = f.password.clone();
@@ -81,7 +88,10 @@ pub async fn login(
         .await
         .map_err(|e| AppError::Internal(e.to_string()))?;
     if !ok {
-        return Ok(login_error("Invalid username or password"));
+        return Ok(login_error(
+            "Invalid username or password",
+            state.turnstile.is_enabled(),
+        ));
     }
     let (plain, hash) = tokens::generate();
     tokens::create(&state.pool, user_id, tokens::TokenKind::Web, &hash)

@@ -189,8 +189,11 @@ async fn volunteer_list_ranked_html_without_controls() {
     let lo_pos = html.find(&lo_code).expect("calm code listed");
     assert!(hi_pos < lo_pos, "highest need ranks first");
     assert!(html.contains("above zone"), "plain reason shown");
-    assert!(!html.contains("<form"), "read-only: no forms");
     assert!(!html.contains("hx-post"), "read-only: no write controls");
+    assert!(
+        html.matches("<form").count() == 1 && html.contains("action=\"/logout\""),
+        "logout is the only form"
+    );
     let _ = (hi_pid, lo_pid);
 }
 
@@ -219,7 +222,10 @@ async fn volunteer_detail_shows_only_allowed_fields() {
     assert!(html.contains(&code));
     assert!(html.contains("goblet_squat"));
     assert!(html.contains("above zone"));
-    assert!(!html.contains("<form"));
+    assert!(
+        html.matches("<form").count() == 1 && html.contains("action=\"/logout\""),
+        "logout is the only form"
+    );
     let res = c.get(format!("http://{addr}/volunteer/999999")).header("cookie", cookie)
         .send().await.unwrap();
     assert_eq!(res.status(), 404);

@@ -9,6 +9,10 @@ use ece198_macroharder_azrust::db;
 
 #[tokio::main]
 async fn main() {
+    // Load `.env` first so `env::var` below picks up file-based config.
+    // Missing file is fine (env / shell exports still work).
+    dotenvy::dotenv().ok();
+
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();

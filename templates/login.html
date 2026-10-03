@@ -3,40 +3,43 @@
     <head>
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width,initial-scale=1" />
-        <link rel="stylesheet" href="/static/app.css" />
+        {% include "_tw.html" %}
         <title>Login — Azrust</title>
+        {% if turnstile_enabled %}
         <script
             src="https://challenges.cloudflare.com/turnstile/v0/api.js"
             async
             defer
         ></script>
+        {% endif %}
     </head>
-    <body class="bg-gray-100">
-        <main class="max-w-sm mx-auto mt-24 p-6 rounded-xl shadow bg-white">
+    <body>
+        <main class="max-w-sm mx-auto mt-24 p-6 rounded-xl shadow-sm bg-white">
             <h1 class="text-xl font-bold mb-4">Instructor login</h1>
             {% if has_error %}
             <div class="error banner" role="alert">{{ error }}</div>
             {% endif %}
-            <form method="post" action="/login" id="login-form">
+            <form method="post" action="/login" id="login-form" class="flex-col">
                 <label
                     >Username<input
+                        class="field w-full"
                         name="username"
                         autocomplete="username"
                         required /></label
                 ><label
                     >Password<input
+                        class="field w-full"
                         name="password"
                         type="password"
                         autocomplete="current-password"
                         required
                 /></label>
+                {% if turnstile_enabled %}
                 <div class="cf-turnstile" data-sitekey="{{ sitekey }}"></div>
-                <input
-                    type="hidden"
-                    name="turnstile_token"
-                    id="ts-token"
-                /><button type="submit">Log in</button>
+                <input type="hidden" name="turnstile_token" id="ts-token" />{%
+                endif %}<button type="submit" class="btn btn-primary w-full">Log in</button>
             </form>
+            {% if turnstile_enabled %}
             <script>
                 document
                     .getElementById("login-form")
@@ -50,6 +53,7 @@
                         }
                     });
             </script>
+            {% endif %}
         </main>
     </body>
 </html>

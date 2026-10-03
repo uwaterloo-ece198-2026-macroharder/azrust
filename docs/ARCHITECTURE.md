@@ -61,11 +61,11 @@ src/
   auth/              # passwords.rs, tokens.rs, guard.rs (role check), turnstile.rs
   routes/            # mod.rs, health.rs, time.rs, ingest_http.rs, device_ws.rs,
                      # staff.rs, volunteer.rs, stream.rs, api.rs, auth.rs, admin.rs
-  templates/         # Askama: base.html (Tailwind app.css, htmx+SSE ext, Vue importmap),
-                     # grid.html, card.html (OOB-swap id), volunteer.html, login.html (+Turnstile widget)
-static/
-  input.css          # `@import "tailwindcss";`
-  app.css            # built artifact (Tailwind CLI v4), served at /static/app.css
+  templates/         # Askama: _tw.html (shared Tailwind-browser + @apply head),
+                      # grid.html, card.html (OOB-swap id), volunteer.html, login.html (+Turnstile widget)
+static/              # served at /static/* via ServeDir; no build step
+  vendor/            # pinned via scripts/vendor.sh: htmx, htmx-ext-sse, vue, tailwind-browser
+  chart.js           # Vue history island for the detail page
 migrations/
   01_schema.sql      # 9 tables + partial unique indexes (see §5)
 ```
@@ -228,7 +228,7 @@ CREATE INDEX records_device_boot_seq ON records (device_id, boot_id, seq DESC);
 ### 5.5 Retention, Seed, Evolvability
 
 - Retention TBD (Backend §6.4 open question): current stance — keep `records` on account delete (anonymized via `participant_id` + archived `participants` row). No retention endpoint in v1; add one only when CCCARE confirms policy.
-- Seeds (`02_seed_dev.sql`, never in prod): 30 participants `P-0001..P-0030`, 30 devices + known tokens (hashes), one instructor + one volunteer, one open session.
+- Seeds (`02_seed_dev.sql` + `03_seed_dev_daily.sql`, never in prod): day-in-the-life fixture — 30 participants `P-0001..P-0030` (six linked to demo app logins, vitals, one archived), 30 devices + known tokens (hashes), instructor + volunteer with working dev passwords, six demo participant logins, 6 active + 2 historical device links, one open session + three ended sessions, zones, group + override assignments (append-only history), ~200 activity/location frames driving summary/advisory/export.
 - Evolvability: new metrics = new JSONB keys, `schema_version` bump only on breaking meaning change; unknown keys ignored. Promote-to-column migration template kept ready (`ALTER TABLE records ADD COLUMN hr INT GENERATED ...`) but not applied in v1.
 
 ## 6. Frontend Architecture
@@ -236,7 +236,7 @@ CREATE INDEX records_device_boot_seq ON records (device_id, boot_id, seq DESC);
 - Rendering: Askama server HTML; htmx + SSE extension swaps `card` fragments by element id; Tailwind utilities for all styling (`app.css` built offline, no runtime CDN CSS).
 - Islands: Vue mounted outside any `hx-swap` target (or `hx-preserve` + stable id), fed by `/api/participants/{id}/records|latest` JSON.
 - Login pages embed Turnstile widget; token submitted with form/JSON.
-- Static served by axum `ServeDir`, including vendored `/static/vendor/{htmx.min.js,htmx-ext-sse.js,vue.esm-browser.js}` (pinned via `scripts/vendor.sh`) — no runtime CDN, offline-demo safe. Caddy handles HTTP/2 + TLS (avoids SSE per-origin cap issues).
+- Static served by axum `ServeDir` at `/static/*`, including vendored `/static/vendor/{htmx.min.js,htmx-ext-sse.js,vue.esm-browser.js,tailwind-browser.js}` (pinned via `scripts/vendor.sh`) — no runtime CDN, offline-demo safe. Caddy handles HTTP/2 + TLS (avoids SSE per-origin cap issues).
 
 ## 7. Cross-Cutting
 

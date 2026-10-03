@@ -12,7 +12,7 @@ Non-goals: map UI (location streamed but only listed), multi-session view, clini
 
 ```
 templates/
-  base.html          # <html>, <head> /static/app.css, htmx + sse ext CDN, Vue importmap; <body hx-ext="sse">
+  _tw.html           # shared head: vendored Tailwind browser + @apply theme; <body hx-ext="sse"> on grid
   login.html         # extends base; Turnstile widget div + username/password; POST /login
   grid.html          # GET / — session bar + sort toggle + bulk bar + <div id="grid" sse-connect="/stream" sse-swap="...">
   card.html          # fragment per participant, element id="card-{id}", OOB swap; also used for snapshot loop
@@ -24,19 +24,20 @@ templates/
   admin_*.html       # participants/devices/staff tables + create forms (fragment responses)
 ```
 
-Base head (vendored — no CDN, offline-demo safe; `static/vendor/` checked in or fetched at build):
+Base head (vendored — no CDN, offline-demo safe; shared partial `templates/_tw.html`):
 ```html
-<link rel="stylesheet" href="/static/app.css">
+<script src="/static/vendor/tailwind-browser.js"></script>
+<style type="text/tailwindcss"> ... app classes via @apply ... </style>
 <script src="/static/vendor/htmx.min.js"></script>
 <script src="/static/vendor/htmx-ext-sse.js"></script>
 <script type="importmap">{"imports":{"vue":"/static/vendor/vue.esm-browser.js"}}</script>
 ```
-Vendor step: `scripts/vendor.sh` pins htmx/htmx-sse/Vue versions into `static/vendor/`; server serves `/static/*` via `ServeDir`. Offline flag covers Turnstile only — dashboard JS/CSS always works without internet.
+Vendor step: `scripts/vendor.sh` pins htmx/htmx-sse/Vue/Tailwind-browser versions into `static/vendor/`; server serves `/static/*` via `ServeDir`. Offline flag covers Turnstile only — dashboard JS/CSS always works without internet.
 
 ## 3. Pages
 
 ### 3.1 `GET /login` (public)
-Centered Tailwind card (`max-w-sm mx-auto mt-24 p-6 rounded-xl shadow bg-white`): username + password inputs, `<div class="cf-turnstile" data-sitekey="...">`, submit `hx-post="/login" hx-target="body"` (non-JS fallback: plain form POST → 303). Error → re-rendered `login.html` with `error` banner (401 bad creds, 400 bad Turnstile). Success → 303 to `/` (instructor) or `/volunteer`.
+Centered Tailwind card (`max-w-sm mx-auto mt-24 p-6 rounded-xl shadow bg-white`): username + password inputs, `<div class="cf-turnstile" data-sitekey="...">`, submit `hx-post="/login" hx-target="body"` (non-JS fallback: plain form POST → 303). When the Turnstile verifier is disabled (tests, `OFFLINE_DEMO=1`) the widget and Cloudflare SDK are omitted entirely. Error → re-rendered `login.html` with `error` banner (401 bad creds, 400 bad Turnstile). Success → 303 to `/` (instructor) or `/volunteer`.
 
 ### 3.2 `GET /` — instructor live grid (role=instructor)
 Session bar (`#session-header`, Product §5.1): start time, elapsed time (server-rendered at snapshot, ticked client-side), current block badge, live count (`N live`). Block buttons (`warmup/cardio/strength/cooldown` → `hx-post="/sessions/{id}/block" hx-swap="outerHTML" hx-target="#session-header"`), end-session button (confirm), link to `/sessions`, `/admin/*`, `/volunteer` (preview).
@@ -58,7 +59,7 @@ Fixed structure (so OOB swap is stable):
   <div class="text-sm">RPE 5 · 🔋 82%</div> <!-- RPE omitted if none; battery badge amber "low battery" when ≤20 -->
   <div class="text-xs text-gray-500"> goblet_squat 15 reps · 96–120 bpm</div>
   <div class="flex gap-2 mt-2">
-    <button hx-get="/participants/7" hx-target="body" hx-push-url="true">Detail</button>
+    <a class="btn btn-ghost" href="/participants/7">Detail</a> <!-- full-page nav: keeps the app header bar -->
     <button hx-post="/participants/7/zone" ...>Zone</button>   <!-- opens inline form -->
     <button hx-post="/participants/7/assign" ...>Assign</button>
   </div>
@@ -91,7 +92,7 @@ Plain tables + create forms; POST returns `<tr>` fragment appended via `hx-swap=
 
 ## 5. Styling (Tailwind CSS only)
 
-- Build: `static/input.css` (`@import "tailwindcss";`) → Tailwind CLI v4 → `static/app.css`;served at `/static/*`. No runtime CDN CSS, no custom stylesheet except chart canvas tweaks.
+- Styling: vendored Tailwind browser build (`static/vendor/tailwind-browser.js`, no build step, no runtime CDN); app classes composed with `@apply` in the shared `templates/_tw.html` partial. No custom stylesheet except chart canvas tweaks.
 - Tokens: default palette; zone `below=sky-600`, `in=emerald-600`, `above=rose-600`, `weak=gray-400`, stale ring `amber-400`; cards `rounded-xl shadow bg-white p-4`; header `sticky top-0 backdrop-blur bg-white/80`.
 - Dark mode: not in v1 (light only). Responsive: 1→2→3→4 col grid breakpoints above. Focus-visible rings on all buttons for keyboard volunteers.
 

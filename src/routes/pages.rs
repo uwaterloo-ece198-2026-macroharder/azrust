@@ -2,7 +2,7 @@ use std::time::Instant;
 
 use askama::Template;
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::Form;
 use serde::Deserialize;
@@ -23,14 +23,18 @@ pub(crate) fn sitekey() -> String {
 #[template(path = "login.html")]
 pub struct LoginTemplate {
     pub sitekey: String,
+    /// False when the Turnstile verifier is disabled: the page then omits
+    /// the Cloudflare SDK + widget entirely (offline-demo safe).
+    pub turnstile_enabled: bool,
     pub has_error: bool,
     pub error: String,
 }
 
-pub async fn login_page() -> Html<String> {
+pub async fn login_page(State(state): State<AppState>) -> Html<String> {
     Html(
         LoginTemplate {
             sitekey: sitekey(),
+            turnstile_enabled: state.turnstile.is_enabled(),
             has_error: false,
             error: String::new(),
         }
@@ -43,10 +47,24 @@ pub async fn login_page() -> Html<String> {
 #[template(path = "grid.html")]
 struct GridTemplate {
     sid: i64,
+    /// Short display time ("2026-10-03 05:09"); full precision lives in
+    /// `started_iso` for the elapsed-ticker script.
     started: String,
+    started_iso: String,
     block: String,
     live_count: usize,
     cards: String,
+}
+
+/// Session control bar alone (see _session_header.html).
+#[derive(Template)]
+#[template(path = "_session_header.html")]
+struct SessionHeaderTemplate {
+    sid: i64,
+    started: String,
+    started_iso: String,
+    block: String,
+    live_count: usize,
 }
 
 /// Instructor live grid (Dashboard Design §3.2).
@@ -71,7 +89,8 @@ pub async fn grid(
     Ok(Html(
         GridTemplate {
             sid,
-            started: started_at.to_rfc3339(),
+            started: started_at.format("%Y-%m-%d %H:%M").to_string(),
+            started_iso: started_at.to_rfc3339(),
             block: block.unwrap_or_else(|| "—".to_string()),
             live_count,
             cards,
@@ -318,11 +337,15 @@ pub struct BlockForm {
     pub block: String,
 }
 
-/// Set the current block; htmx swaps the session header.
+/// Set the current block. htmx requests (HX-Request) get just the session
+/// header fragment for the outerHTML swap; plain posts redirect to `/`.
+/// Returning a full page here would nest a duplicate header + bulk bar
+/// inside #session-header.
 pub async fn set_block(
     State(state): State<AppState>,
     _auth: InstructorAuth,
     Path(sid): Path<i64>,
+    headers: HeaderMap,
     Form(f): Form<BlockForm>,
 ) -> Result<Response, AppError> {
     if !BLOCKS.contains(&f.block.as_str()) {
@@ -337,6 +360,27 @@ pub async fn set_block(
         .rows_affected();
     if n == 0 {
         return Err(AppError::NotFound("no open session".to_string()));
+    }
+    if headers.contains_key("hx-request") {
+        let session: Option<(chrono::DateTime<chrono::Utc>,)> =
+            sqlx::query_as("SELECT started_at FROM sessions WHERE id = $1")
+                .bind(sid)
+                .fetch_optional(&state.pool)
+                .await
+                .map_err(|e| AppError::Internal(e.to_string()))?;
+        let Some((started_at,)) = session else {
+            return Err(AppError::NotFound("no open session".to_string()));
+        };
+        let html = SessionHeaderTemplate {
+            sid,
+            started: started_at.format("%Y-%m-%d %H:%M").to_string(),
+            started_iso: started_at.to_rfc3339(),
+            block: f.block,
+            live_count: state.live.snapshot().len(),
+        }
+        .render()
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+        return Ok(Html(html).into_response());
     }
     Ok((StatusCode::SEE_OTHER, [("location", "/")], "").into_response())
 }

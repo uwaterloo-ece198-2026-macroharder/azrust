@@ -249,13 +249,18 @@ pub async fn ranked_list(pool: &sqlx::PgPool, live: &crate::live::LiveState) -> 
 }
 
 /// Minimal page shell (Dashboard Design pages get the full base.html later).
+/// Styling head is the shared templates/_tw.html partial and the nav bar
+/// the shared templates/_header.html partial (single source of truth with
+/// the Askama pages, embedded at compile time).
 pub fn page_shell(title: &str, body: &str) -> String {
+    const TW_HEAD: &str = include_str!("../templates/_tw.html");
+    const APP_HEADER: &str = include_str!("../templates/_header.html");
     format!(
         "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"/>\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"/>\
-         <link rel=\"stylesheet\" href=\"/static/app.css\"/>\
+         {TW_HEAD}\
          <title>{title}</title></head>\
-         <body class=\"bg-gray-100 text-gray-900\"><main class=\"max-w-3xl mx-auto p-4\">{body}</main></body></html>"
+         <body>{APP_HEADER}<main class=\"max-w-3xl mx-auto p-4\">{body}</main></body></html>"
     )
 }
 
@@ -304,7 +309,7 @@ pub fn render_vol_detail(e: &RankedEntry) -> String {
          <dt>Why flagged</dt><dd>{reasons}</dd>\
          <dt>Attention</dt><dd>{att:.2}</dd>\
          <dt>Last seen</dt><dd>{ago}s ago</dd>\
-         </dl><p><a href=\"/volunteer\">Back to list</a></p>",
+         </dl>",
         code = html_escape(&e.code),
         assign = html_escape(&e.assignment),
         reasons = html_escape(&reasons),

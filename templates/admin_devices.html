@@ -3,20 +3,24 @@
     <head>
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width,initial-scale=1" />
-        <link rel="stylesheet" href="/static/app.css" />
+        {% include "_tw.html" %}
         <title>Devices — Azrust</title>
     </head>
-    <body class="bg-gray-100">
+    <body>
+        {% include "_header.html" %}
         <main class="max-w-3xl mx-auto p-4">
             <h1>Devices</h1>
             <form method="post" action="/admin/devices">
-                <input name="hw_id" placeholder="hardware ID" required /><input
+                <input name="hw_id" class="field" placeholder="hardware ID" aria-label="Hardware ID" required /><input
+                    class="field"
                     name="token"
                     placeholder="device token"
+                    aria-label="Device token"
                     required
-                /><button>Register</button>
+                /><button class="btn btn-primary">Register</button>
             </form>
-            <table>
+            <div class="tbl-wrap">
+            <table class="tbl">
                 <thead>
                     <tr>
                         <th>Hardware ID</th>
@@ -32,6 +36,7 @@
                     {% endfor %}
                 </tbody>
             </table>
+            </div>
         </main>
     </body>
 </html>
