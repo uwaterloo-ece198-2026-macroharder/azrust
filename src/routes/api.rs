@@ -1,0 +1,213 @@
+use axum::extract::{Path, Query, State};
+use axum::http::{header, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use serde::Deserialize;
+
+use crate::auth::guard::InstructorAuth;
+use crate::dashboard;
+use crate::error::AppError;
+use crate::state::AppState;
+use crate::summary;
+
+#[derive(Deserialize)]
+pub struct RecordsQuery {
+    pub from: Option<i64>,
+    pub to: Option<i64>,
+    #[serde(rename = "type")]
+    pub typ: Option<String>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Deserialize)]
+pub struct ExportQuery {
+    pub format: Option<String>,
+}
+
+/// Time series for charts (API spec §6). Defaults to the open session
+/// window; `limit` defaults to 500 and clamps at 5000.
+pub async fn records(
+    State(state): State<AppState>,
+    _auth: InstructorAuth,
+    Path(pid): Path<i64>,
+    Query(q): Query<RecordsQuery>,
+) -> Result<Response, AppError> {
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM participants WHERE id = $1)")
+        .bind(pid)
+        .fetch_one(&state.pool)
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+    if !exists {
+        return Err(AppError::NotFound("unknown participant".to_string()));
+    }
+    if let Some(t) = &q.typ {
+        if t != "activity" && t != "location" {
+            return Err(AppError::BadRequest("type must be activity|location".to_string()));
+        }
+    }
+    let limit = q.limit.unwrap_or(500).clamp(1, 5000);
+    let from_ms = match q.from {
+        Some(f) => f,
+        None => open_session_start(&state.pool).await?.unwrap_or(0),
+    };
+    let to_ms = q.to.unwrap_or_else(crate::state::now_ms);
+    let from_ts = chrono::DateTime::from_timestamp_millis(from_ms)
+        .ok_or_else(|| AppError::BadRequest("bad from".to_string()))?;
+    let to_ts = chrono::DateTime::from_timestamp_millis(to_ms)
+        .ok_or_else(|| AppError::BadRequest("bad to".to_string()))?;
+    let rows: Vec<(i64, i64, i64, i32, i16, String, serde_json::Value)> = sqlx::query_as(
+        "SELECT seq, boot_id, (extract(epoch from ts) * 1000)::bigint, dur_ms, schema_version, type, data
+         FROM records WHERE participant_id = $1 AND ts >= $2 AND ts <= $3
+         AND ($4::text IS NULL OR type = $4) ORDER BY ts ASC LIMIT $5",
+    )
+    .bind(pid)
+    .bind(from_ts)
+    .bind(to_ts)
+    .bind(q.typ.clone())
+    .bind(limit)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?;
+    let out: Vec<_> = rows
+        .into_iter()
+        .map(|(seq, boot_id, ts, dur_ms, v, typ, data)| {
+            serde_json::json!({"seq": seq, "boot_id": boot_id, "ts": ts,
+                "dur": dur_ms, "v": v, "type": typ, "data": data})
+        })
+        .collect();
+    Ok(Json(serde_json::json!({"participant_id": pid, "records": out})).into_response())
+}
+
+async fn open_session_start(pool: &sqlx::PgPool) -> Result<Option<i64>, AppError> {
+    let ts: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT started_at FROM sessions WHERE ended_at IS NULL LIMIT 1")
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| AppError::Internal(e.to_string()))?
+            .flatten();
+    Ok(ts.map(|t| t.timestamp_millis()))
+}
+
+/// Current state incl. attention, assignment, and zone (API spec §6).
+/// 404 when the participant was never seen live.
+pub async fn latest(
+    State(state): State<AppState>,
+    _auth: InstructorAuth,
+    Path(pid): Path<i64>,
+) -> Result<Response, AppError> {
+    let Some(e) = state.live.get(pid) else {
+        return Err(AppError::NotFound("no live state".to_string()));
+    };
+    let d = dashboard::card_data(&state.pool, &e).await;
+    Ok(Json(serde_json::json!({
+        "participant_id": pid,
+        "code": d.code,
+        "last_frame_at": e.last_seen.timestamp_millis(),
+        "stale": d.stale_secs >= 15,
+        "activity": e.activity,
+        "battery": e.battery,
+        "battery_low": e.battery.is_some_and(|b| b <= 20),
+        "attention": d.attention,
+        "assignment": match d.exercise {
+            Some(ex) => serde_json::json!({"exercise": ex, "target_reps": d.target_reps}),
+            None => serde_json::Value::Null,
+        },
+        "zone": match (d.zone_low, d.zone_high) {
+            (Some(lo), Some(hi)) => serde_json::json!({"low_bpm": lo, "high_bpm": hi}),
+            _ => serde_json::Value::Null,
+        },
+    }))
+    .into_response())
+}
+
+/// Per-participant session totals, assigned vs. done.
+pub async fn summary(
+    State(state): State<AppState>,
+    _auth: InstructorAuth,
+    Path(sid): Path<i64>,
+) -> Result<Response, AppError> {
+    let sum = summary::session_summary(&state.pool, sid).await?;
+    Ok(Json(serde_json::to_value(&sum).unwrap()).into_response())
+}
+
+/// Advisory plain-language highlights (advisory only, never a decision).
+pub async fn advisory(
+    State(state): State<AppState>,
+    _auth: InstructorAuth,
+    Path(sid): Path<i64>,
+) -> Result<Response, AppError> {
+    let sum = summary::session_summary(&state.pool, sid).await?;
+    Ok(Json(serde_json::json!({
+        "session_id": sum.session_id,
+        "highlights": summary::advisories(&sum),
+    }))
+    .into_response())
+}
+
+/// Read-only data export (integration seam): JSON (default) or CSV.
+pub async fn export(
+    State(state): State<AppState>,
+    _auth: InstructorAuth,
+    Path(sid): Path<i64>,
+    Query(q): Query<ExportQuery>,
+) -> Result<Response, AppError> {
+    let sum = summary::session_summary(&state.pool, sid).await?;
+    match q.format.as_deref().unwrap_or("json") {
+        "json" => Ok(Json(serde_json::to_value(&sum).unwrap()).into_response()),
+        "csv" => {
+            let mut w = csv::Writer::from_writer(Vec::new());
+            w.write_record([
+                "participant_id", "code", "frames", "avg_hr", "below_s", "in_s", "above_s",
+                "total_reps", "avg_consistency", "avg_rom", "avg_smoothness", "rpe_count",
+                "rpe_max", "rpe_last", "battery_low", "assigned_exercise", "assigned_target",
+                "done_vs_assigned",
+            ])
+            .map_err(|e| AppError::Internal(e.to_string()))?;
+            for p in &sum.participants {
+                let num = |o: Option<f64>| o.map(|v| v.to_string()).unwrap_or_default();
+                w.write_record([
+                    p.participant_id.to_string(),
+                    p.code.clone(),
+                    p.frames.to_string(),
+                    num(p.avg_hr),
+                    p.time_in_zone_s.below.to_string(),
+                    p.time_in_zone_s.in_zone.to_string(),
+                    p.time_in_zone_s.above.to_string(),
+                    p.total_reps.to_string(),
+                    num(p.avg_quality.consistency),
+                    num(p.avg_quality.rom),
+                    num(p.avg_quality.smoothness),
+                    p.rpe.count.to_string(),
+                    p.rpe.max.map(|v| v.to_string()).unwrap_or_default(),
+                    p.rpe.last.map(|v| v.to_string()).unwrap_or_default(),
+                    p.battery_low.to_string(),
+                    p.assigned.as_ref().map(|a| a.exercise.clone()).unwrap_or_default(),
+                    p.assigned
+                        .as_ref()
+                        .and_then(|a| a.target_reps)
+                        .map(|v| v.to_string())
+                        .unwrap_or_default(),
+                    p.done_vs_assigned.clone().unwrap_or_default(),
+                ])
+                .map_err(|e| AppError::Internal(e.to_string()))?;
+            }
+            let body = String::from_utf8(
+                w.into_inner().map_err(|e| AppError::Internal(e.to_string()))?,
+            )
+            .map_err(|e| AppError::Internal(e.to_string()))?;
+            Ok((
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, "text/csv"),
+                    (
+                        header::CONTENT_DISPOSITION,
+                        "attachment; filename=\"session-export.csv\"",
+                    ),
+                ],
+                body,
+            )
+                .into_response())
+        }
+        _ => Err(AppError::BadRequest("format must be json|csv".to_string())),
+    }
+}

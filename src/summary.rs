@@ -1,0 +1,283 @@
+use serde::Serialize;
+
+use crate::error::AppError;
+
+/// Per-participant session aggregates (API spec §6: summary/export).
+/// Computed in Rust over `records.data` JSONB — no inner-field SQL filters.
+#[derive(Clone, Debug, Serialize)]
+pub struct RpeInfo {
+    pub count: usize,
+    pub max: Option<i64>,
+    pub last: Option<i64>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Assigned {
+    pub exercise: String,
+    pub target_reps: Option<i64>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ParticipantSummary {
+    pub participant_id: i64,
+    pub code: String,
+    pub frames: usize,
+    pub avg_hr: Option<f64>,
+    pub time_in_zone_s: ZoneTime,
+    pub total_reps: i64,
+    pub avg_quality: QualityAvg,
+    pub rpe: RpeInfo,
+    pub battery_low: bool,
+    pub assigned: Option<Assigned>,
+    pub done_vs_assigned: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct ZoneTime {
+    pub below: i64,
+    pub above: i64,
+    #[serde(rename = "in")]
+    pub in_zone: i64,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct QualityAvg {
+    pub consistency: Option<f64>,
+    pub rom: Option<f64>,
+    pub smoothness: Option<f64>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SessionSummary {
+    pub session_id: i64,
+    pub participants: Vec<ParticipantSummary>,
+}
+
+struct Rec {
+    typ: String,
+    dur_ms: i32,
+    data: serde_json::Value,
+}
+
+fn mean(xs: &[f64]) -> Option<f64> {
+    (!xs.is_empty()).then(|| xs.iter().sum::<f64>() / xs.len() as f64)
+}
+
+pub async fn session_summary(pool: &sqlx::PgPool, sid: i64) -> Result<SessionSummary, AppError> {
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sessions WHERE id = $1)")
+        .bind(sid)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+    if !exists {
+        return Err(AppError::NotFound("unknown session".to_string()));
+    }
+    // Anyone with records or an assignment in this session.
+    let people: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT p.id, p.code FROM participants p WHERE EXISTS
+           (SELECT 1 FROM records r WHERE r.session_id = $1 AND r.participant_id = p.id)
+            OR EXISTS
+           (SELECT 1 FROM assignments a WHERE a.session_id = $1 AND a.participant_id = p.id)
+         ORDER BY p.id",
+    )
+    .bind(sid)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?;
+    let mut participants = Vec::with_capacity(people.len());
+    for (pid, code) in people {
+        let rows: Vec<(String, i32, serde_json::Value)> = sqlx::query_as(
+            "SELECT type, dur_ms, data FROM records
+             WHERE session_id = $1 AND participant_id = $2 ORDER BY ts ASC",
+        )
+        .bind(sid)
+        .bind(pid)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+        let recs: Vec<Rec> = rows
+            .into_iter()
+            .map(|(typ, dur_ms, data)| Rec { typ, dur_ms, data })
+            .collect();
+        let assigned: Option<Assigned> = sqlx::query_as(
+            "SELECT exercise, target_reps FROM assignments
+             WHERE session_id = $1 AND participant_id = $2
+             ORDER BY assigned_at DESC LIMIT 1",
+        )
+        .bind(sid)
+        .bind(pid)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?
+        .map(|(exercise, target_reps): (String, Option<i32>)| Assigned {
+            exercise,
+            target_reps: target_reps.map(i64::from),
+        });
+        participants.push(summarize(pid, &code, &recs, assigned));
+    }
+    Ok(SessionSummary {
+        session_id: sid,
+        participants,
+    })
+}
+
+fn summarize(
+    pid: i64,
+    code: &str,
+    recs: &[Rec],
+    assigned: Option<Assigned>,
+) -> ParticipantSummary {
+    let mut hrs = Vec::new();
+    let mut zone = ZoneTime::default();
+    let mut total_reps = 0i64;
+    let mut cons = Vec::new();
+    let mut rom = Vec::new();
+    let mut smooth = Vec::new();
+    let mut rpe_count = 0usize;
+    let mut rpe_max: Option<i64> = None;
+    let mut rpe_last: Option<i64> = None;
+    let mut battery_low = false;
+    let mut frames = 0usize;
+    for r in recs {
+        if r.typ != "activity" {
+            continue;
+        }
+        frames += 1;
+        let d = &r.data;
+        let secs = i64::from(r.dur_ms) / 1000;
+        match d.get("zone").and_then(|z| z.as_str()) {
+            Some("below") => zone.below += secs,
+            Some("above") => zone.above += secs,
+            Some("in") => zone.in_zone += secs,
+            _ => {}
+        }
+        if let Some(hr) = d.get("hr").and_then(|h| h.as_i64()) {
+            hrs.push(hr as f64);
+        }
+        if let Some(r) = d.get("reps").and_then(|v| v.as_i64()) {
+            total_reps += r;
+        }
+        if let Some(q) = d.get("quality") {
+            for (slot, key) in [(&mut cons, "consistency"), (&mut rom, "rom"), (&mut smooth, "smoothness")] {
+                if let Some(v) = q.get(key).and_then(|v| v.as_f64()) {
+                    slot.push(v);
+                }
+            }
+        }
+        if let Some(rpe) = d.get("rpe").and_then(|v| v.as_i64()) {
+            rpe_count += 1;
+            rpe_max = Some(rpe_max.map_or(rpe, |m: i64| m.max(rpe)));
+            rpe_last = Some(rpe);
+        }
+        if d.get("battery").and_then(|b| b.as_i64()).is_some_and(|b| b <= 20) {
+            battery_low = true;
+        }
+    }
+    let done_vs_assigned = assigned.as_ref().and_then(|a| {
+        a.target_reps
+            .map(|t| format!("{total_reps}/{t} reps"))
+    });
+    ParticipantSummary {
+        participant_id: pid,
+        code: code.to_string(),
+        frames,
+        avg_hr: mean(&hrs),
+        time_in_zone_s: zone,
+        total_reps,
+        avg_quality: QualityAvg {
+            consistency: mean(&cons),
+            rom: mean(&rom),
+            smoothness: mean(&smooth),
+        },
+        rpe: RpeInfo {
+            count: rpe_count,
+            max: rpe_max,
+            last: rpe_last,
+        },
+        battery_low,
+        assigned,
+        done_vs_assigned,
+    }
+}
+
+/// Advisory highlights: plain-language, never a decision (Backend §5.4).
+pub fn advisories(sum: &SessionSummary) -> Vec<String> {
+    let mut out = Vec::new();
+    for p in &sum.participants {
+        let total = p.time_in_zone_s.below + p.time_in_zone_s.in_zone + p.time_in_zone_s.above;
+        if total > 0 {
+            let pct = p.time_in_zone_s.below * 100 / total;
+            if pct >= 50 {
+                out.push(format!(
+                    "{} spent {pct}% of active time below zone",
+                    p.code
+                ));
+            }
+        }
+        if p.time_in_zone_s.above > 0 {
+            out.push(format!(
+                "{} went above zone for {}s",
+                p.code, p.time_in_zone_s.above
+            ));
+        }
+        if let (Some(t), d) = (
+            p.assigned.as_ref().and_then(|a| a.target_reps),
+            p.done_vs_assigned.clone().unwrap_or_default(),
+        ) {
+            if p.total_reps < t {
+                out.push(format!("{} did {d} assigned reps", p.code));
+            }
+        }
+        let qdrop = [p.avg_quality.consistency, p.avg_quality.rom, p.avg_quality.smoothness]
+            .iter()
+            .flatten()
+            .any(|q| *q < 0.5);
+        if qdrop && p.frames >= 2 {
+            out.push(format!(
+                "{} movement quality needs a check",
+                p.code
+            ));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod logic_tests {
+    use super::*;
+
+    fn activity(zone: &str, reps: i64, q: f64, rpe: Option<i64>) -> Rec {
+        let mut d = serde_json::json!({"hr": 120, "zone": zone, "reps": reps, "intensity": 0.4,
+            "quality": {"consistency": q, "rom": q, "smoothness": q}});
+        if let Some(r) = rpe {
+            d["rpe"] = r.into();
+        }
+        Rec {
+            typ: "activity".to_string(),
+            dur_ms: 5000,
+            data: d,
+        }
+    }
+
+    #[test]
+    fn summary_folds_zones_reps_and_rpe() {
+        let recs = vec![
+            activity("below", 1, 0.9, None),
+            activity("above", 2, 0.3, Some(7)),
+        ];
+        let s = summarize(
+            7,
+            "P-1",
+            &recs,
+            Some(Assigned {
+                exercise: "x".into(),
+                target_reps: Some(10),
+            }),
+        );
+        assert_eq!(s.time_in_zone_s.below, 5);
+        assert_eq!(s.time_in_zone_s.above, 5);
+        assert_eq!(s.total_reps, 3);
+        assert_eq!(s.rpe.max, Some(7));
+        assert_eq!(s.done_vs_assigned.as_deref(), Some("3/10 reps"));
+    }
+}

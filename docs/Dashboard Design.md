@@ -1,0 +1,100 @@
+# Dashboard Design
+
+Status: draft v1.1 — companion to `Server API Specification.md` (endpoints), `ARCHITECTURE.md` (runtime), `Server Backend Design.md` v0.3 §4–5, `Product Design.md` v1.0 §4–5.
+Stack: Askama (server HTML) + htmx + SSE extension + Tailwind CSS + Vue islands (charts only). No SPA, no map in v1.
+
+## 1. Goals / Non-goals
+
+Goals: live grid for ~30 participants within the Product ~10s SLO (budget: 5s window + 1s tick ≈ 6s); per-card patch (no full rerender); instructor assign/zone in ≤2 clicks with command feedback; volunteer ranked read-only view; detail charts without breaking SSE; works over HTTP/2 + Caddy TLS, fully offline except Turnstile.
+Non-goals: map UI (location streamed but only listed), multi-session view, clinical UI, offline PWA, custom CSS system (Tailwind utilities only).
+
+## 2. Template Tree (Askama)
+
+```
+templates/
+  base.html          # <html>, <head> /static/app.css, htmx + sse ext CDN, Vue importmap; <body hx-ext="sse">
+  login.html         # extends base; Turnstile widget div + username/password; POST /login
+  grid.html          # GET / — session bar + sort toggle + bulk bar + <div id="grid" sse-connect="/stream" sse-swap="...">
+  card.html          # fragment per participant, element id="card-{id}", OOB swap; also used for snapshot loop
+  detail.html        # GET /participants/{id} — profile + zone/assign forms + <div id="chart" data-pid> Vue island (outside hx-swap)
+  sessions.html      # GET /sessions list + start form
+  session.html       # GET /sessions/{id} — summary table (incl. RPE) + advisory box + export links
+  volunteer.html     # GET /volunteer — ranked <ol id="vol-list" sse-connect="/volunteer/stream">
+  volunteer_detail.html # GET /volunteer/{id} — read-only code + assignment + flag reason only
+  admin_*.html       # participants/devices/staff tables + create forms (fragment responses)
+```
+
+Base head (vendored — no CDN, offline-demo safe; `static/vendor/` checked in or fetched at build):
+```html
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/vendor/htmx.min.js"></script>
+<script src="/static/vendor/htmx-ext-sse.js"></script>
+<script type="importmap">{"imports":{"vue":"/static/vendor/vue.esm-browser.js"}}</script>
+```
+Vendor step: `scripts/vendor.sh` pins htmx/htmx-sse/Vue versions into `static/vendor/`; server serves `/static/*` via `ServeDir`. Offline flag covers Turnstile only — dashboard JS/CSS always works without internet.
+
+## 3. Pages
+
+### 3.1 `GET /login` (public)
+Centered Tailwind card (`max-w-sm mx-auto mt-24 p-6 rounded-xl shadow bg-white`): username + password inputs, `<div class="cf-turnstile" data-sitekey="...">`, submit `hx-post="/login" hx-target="body"` (non-JS fallback: plain form POST → 303). Error → re-rendered `login.html` with `error` banner (401 bad creds, 400 bad Turnstile). Success → 303 to `/` (instructor) or `/volunteer`.
+
+### 3.2 `GET /` — instructor live grid (role=instructor)
+Session bar (`#session-header`, Product §5.1): start time, elapsed time (server-rendered at snapshot, ticked client-side), current block badge, live count (`N live`). Block buttons (`warmup/cardio/strength/cooldown` → `hx-post="/sessions/{id}/block" hx-swap="outerHTML" hx-target="#session-header"`), end-session button (confirm), link to `/sessions`, `/admin/*`, `/volunteer` (preview).
+Controls row: sort toggle (`Stable | By need`, client-side `<select id="sort">` persisted in `localStorage`; `By need` reorders cards by `data-attention` desc without server round-trip; default `Stable` so nothing jumps while reading) + bulk-select (`checkbox` per card, `Select visible` helper) + bulk assign form (`exercise/category/reps/note` → `hx-post="/sessions/{id}/assignments/bulk"` with checked ids, `hx-target="#grid"` refresh + result toast `assigned N · queued M`).
+Grid: `<div id="grid" class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4" sse-connect="/stream" sse-swap="snapshot,card,location">`.
+- `snapshot` event: `innerHTML` of `#grid` replaced by full `card.html` loop.
+- `card` event: payload has `id="card-{pid}"` + `hx-swap-oob="true"` → patches single card, preserves hover/focus/scroll + Vue islands elsewhere.
+- `location` event: JSON ignored by grid (no map); detail page island optionally consumes.
+Empty (no open session): empty-state panel + `Start session` form (`POST /sessions`). Stale: no frame 15s → card gets `opacity-60 ring-amber-400` + "stale · Ns ago" line (server renders class; client does no timers).
+
+### 3.3 Card fragment (`card.html`, per participant)
+Fixed structure (so OOB swap is stable):
+```html
+<div id="card-7" hx-swap-oob="true" data-attention="0.73" class="p-4 rounded-xl shadow bg-white ring-1 ...">
+  <div class="flex justify-between"><span class="font-mono text-lg">P-0142</span><span class="attention-badge">▲ 0.73 needs help</span></div>
+  <div class="text-3xl font-bold">118 <span class="text-sm">bpm</span></div>
+  <div class="zone zone-in">● in zone</div>  <!-- icon + text, never color alone -->
+  <div class="text-sm">reps 3 · intensity 0.42 · quality ✓ good (0.80)</div> <!-- good/check per Product §6.3 -->
+  <div class="text-sm">RPE 5 · 🔋 82%</div> <!-- RPE omitted if none; battery badge amber "low battery" when ≤20 -->
+  <div class="text-xs text-gray-500"> goblet_squat 15 reps · 96–120 bpm</div>
+  <div class="flex gap-2 mt-2">
+    <button hx-get="/participants/7" hx-target="body" hx-push-url="true">Detail</button>
+    <button hx-post="/participants/7/zone" ...>Zone</button>   <!-- opens inline form -->
+    <button hx-post="/participants/7/assign" ...>Assign</button>
+  </div>
+  <form class="zone-form hidden" hx-post="/participants/7/zone" hx-target="#card-7" hx-swap="outerHTML">low/high inputs</form>
+  <form class="assign-form hidden" hx-post="/participants/7/assign" hx-target="#card-7" hx-swap="outerHTML">exercise/category/reps/note</form>
+  <div class="cmd-status text-xs"></div> <!-- "command sent · acked applied" or error -->
+</div>
+```
+Zone + quality (Tailwind, icon + text always): zone `below → sky ● below`, `in → emerald ● in zone`, `above → rose ▲ above zone`, `unknown/weak → gray ○ signal weak`; quality `good → emerald ✓ good`, `check → amber ! check form` (threshold TBD, server renders); stale adds amber ring + "stale · Ns ago". Battery `≤20 → amber "low battery"` badge (flag reason, not attention rank). Type scale arm's-length: code `text-lg`, HR `text-3xl`, min touch target 44px. Attention badge sorted desc on server for volunteer; instructor grid default stable order, `By need` toggle reorders client-side by `data-attention`.
+
+### 3.4 `GET /participants/{id}` — detail (instructor)
+Profile line (code, rest/max HR), current zone + assignment, zone/assign forms (same POSTs, `hx-target` = inline panel). Chart island: `<div id="chart-{id}" data-pid="7" data-from data-to>` mounted by Vue (`/static/chart.js`), fetches `GET /api/participants/{id}/records?type=activity&limit=500` + `/latest` for header. Tabs: `This session | Across sessions` (Product §5.2 — across-sessions passes wider `from/to`, same endpoint, no session filter). RPE presses shown as markers on the HR chart; quality chart shows good/check band. Island sits outside any `hx-swap` target. Location history link (`type=location`) listed as table (no map).
+
+### 3.5 `GET /sessions`, `GET /sessions/{id}`
+List: table (id, started, ended, block, counts) + start form. Past view: per-participant summary table (from `/api/sessions/{id}/summary` — columns time-in-zone, reps, quality, RPE count/max/last, assigned-vs-done), advisory box (from `/advisory`, prose list + instructor notes textarea — notes are local-only in v1), export buttons (`/export?format=json|csv` as plain links with `download`).
+
+### 3.6 `GET /volunteer` + `GET /volunteer/{id}` (role=volunteer, instructor preview allowed)
+Ranked `<ol id="vol-list" sse-connect="/volunteer/stream">`: each `<li id="vol-{id}">` is a link to `/volunteer/{id}`, shows rank #, code, one-line reason (e.g. "above zone 3 min · quality dropping · low battery"), attention bar (`w-[73%]` Tailwind arbitrary). Detail page: code + assigned exercise/target + flag reason + last-seen only — no buttons, no forms. Any direct POST attempt → server 403 (UI hiding is not the guard).
+
+### 3.7 Admin (`/admin/participants|devices|staff`, instructor only)
+Plain tables + create forms; POST returns `<tr>` fragment appended via `hx-swap="beforeend"`. Device token shown once in a dismissible banner. No SSE on these pages.
+
+## 4. htmx / SSE Contract
+
+- Extension: `hx-ext="sse"`; `sse-connect` on container; server sends `event: snapshot|card|location` + `data: <html|json>`.
+- `snapshot`: full grid innerHTML (first message every connect). `card`: single OOB fragment (`hx-swap-oob="true"`). `location`: JSON, ignored unless detail island subscribes.
+- Keepalive comment 15–30s (htmx ignores). Lagged broadcast → server sends fresh `snapshot` (client needs no logic).
+- Forms: `hx-post` + `hx-target` = card/panel + `hx-swap="outerHTML"`; server returns updated `card.html` (or row `<tr>`) on 200, error banner fragment on 4xx (no redirect for htmx requests — detect via `HX-Request` header).
+- Vue islands: never inside `hx-swap` target; if unavoidable, `hx-preserve` + stable `id`. All JS vendored under `/static/vendor` (pinned versions via `scripts/vendor.sh`).
+
+## 5. Styling (Tailwind CSS only)
+
+- Build: `static/input.css` (`@import "tailwindcss";`) → Tailwind CLI v4 → `static/app.css`;served at `/static/*`. No runtime CDN CSS, no custom stylesheet except chart canvas tweaks.
+- Tokens: default palette; zone `below=sky-600`, `in=emerald-600`, `above=rose-600`, `weak=gray-400`, stale ring `amber-400`; cards `rounded-xl shadow bg-white p-4`; header `sticky top-0 backdrop-blur bg-white/80`.
+- Dark mode: not in v1 (light only). Responsive: 1→2→3→4 col grid breakpoints above. Focus-visible rings on all buttons for keyboard volunteers.
+
+## 6. States & Copy
+
+Empty: no session ("No active session — start one to see live data"); no assignment ("—"); weak signal ("○ signal weak" gray, never a fake number); low battery ("low battery" amber badge); RPE absent (line omitted, never 0); unlinked devices never appear. Errors: 403 volunteer-on-write ("Instructors only"); command NACK (`command_ack error/ignored`) shows inline `cmd-status` amber text, card data unchanged. Bulk result toast lists per-device queued vs failed. All copy plain-language; advisory text prefixed "Advisory — instructor decides".

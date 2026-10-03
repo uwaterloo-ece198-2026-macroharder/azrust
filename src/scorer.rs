@@ -1,0 +1,94 @@
+/// Advisory attention score (ARCHITECTURE §4, Backend §2).
+/// Default weights; exact tuning is TBD. Battery is never ranked
+/// (low battery is a badge/flag only).
+pub struct Input<'a> {
+    pub zone: Option<&'a str>,
+    pub has_hr: bool,
+    pub reps: Option<i64>,
+    pub intensity: Option<f64>,
+    pub quality_avg: Option<f64>,
+    pub stale_secs: u64,
+}
+
+pub const STALE_AFTER_SECS: u64 = 15;
+
+/// Build scorer input from a stored activity section (shared by live
+/// updates and the volunteer ranking).
+pub fn from_activity(activity: &Option<serde_json::Value>, stale_secs: u64) -> Input<'_> {
+    let zone = activity
+        .as_ref()
+        .and_then(|a| a.get("zone"))
+        .and_then(|z| z.as_str());
+    let has_hr = activity
+        .as_ref()
+        .and_then(|a| a.get("hr"))
+        .is_some_and(|h| h.is_i64());
+    let reps = activity
+        .as_ref()
+        .and_then(|a| a.get("reps"))
+        .and_then(|r| r.as_i64());
+    let intensity = activity
+        .as_ref()
+        .and_then(|a| a.get("intensity"))
+        .and_then(|v| v.as_f64());
+    let quality_avg = activity.as_ref().and_then(|a| a.get("quality")).and_then(|q| {
+        let vals = ["consistency", "rom", "smoothness"]
+            .iter()
+            .filter_map(|k| q.get(k).and_then(|v| v.as_f64()))
+            .collect::<Vec<_>>();
+        (!vals.is_empty()).then(|| vals.iter().sum::<f64>() / vals.len() as f64)
+    });
+    Input {
+        zone,
+        has_hr,
+        reps,
+        intensity,
+        quality_avg,
+        stale_secs,
+    }
+}
+pub fn score(i: &Input) -> f32 {
+    let mut s: f32 = 0.0;
+    match i.zone {
+        Some("above") => s += 0.5,
+        Some("below") => s += 0.25,
+        _ => {}
+    }
+    let idle = matches!(i.reps, Some(0)) && i.intensity.is_none_or(|v| v < 0.05);
+    if idle {
+        s += 0.3;
+    }
+    if !i.has_hr {
+        s += 0.2;
+    }
+    if i.quality_avg.is_some_and(|q| q < 0.5) {
+        s += 0.2;
+    }
+    if i.stale_secs >= STALE_AFTER_SECS {
+        s += 0.4;
+    }
+    s.min(1.0)
+}
+
+/// Plain-language flag reasons for the volunteer view (Product §5.4).
+pub fn reasons(i: &Input) -> Vec<&'static str> {
+    let mut r = Vec::new();
+    match i.zone {
+        Some("above") => r.push("above zone"),
+        Some("below") => r.push("below zone"),
+        _ => {}
+    }
+    if matches!(i.reps, Some(0)) && i.intensity.is_none_or(|v| v < 0.05) {
+        r.push("idle");
+    }
+    if !i.has_hr {
+        r.push("weak signal");
+    }
+    if i.quality_avg.is_some_and(|q| q < 0.5) {
+        r.push("check form");
+    }
+    if i.stale_secs >= STALE_AFTER_SECS {
+        r.push("stale");
+    }
+    r
+}

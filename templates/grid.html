@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width,initial-scale=1" />
+        <link rel="stylesheet" href="/static/app.css" />
+        <title>Live grid — Azrust</title>
+        <script src="/static/vendor/htmx.min.js"></script>
+        <script src="/static/vendor/htmx-ext-sse.js"></script>
+        <script type="importmap">
+            { "imports": { "vue": "/static/vendor/vue.esm-browser.js" } }
+        </script>
+    </head>
+    <body class="bg-gray-100" hx-ext="sse">
+        <header
+            id="session-header"
+            class="sticky top-0 backdrop-blur bg-white/80 p-3 flex gap-3 items-center"
+        >
+            <span class="block-badge">{{ block }}</span
+            ><span
+                >Started
+                <time data-started="{{ started }}">{{ started }}</time> (<span
+                    id="elapsed"
+                    >0:00</span
+                >
+                elapsed)</span
+            ><span id="live-count">{{ live_count }} live</span
+            ><span class="block-buttons"
+                ><button
+                    hx-post="/sessions/{{ sid }}/block"
+                    hx-vals='{"block":"warmup"}'
+                    hx-target="#session-header"
+                    hx-swap="outerHTML"
+                >
+                    Warm-up</button
+                ><button
+                    hx-post="/sessions/{{ sid }}/block"
+                    hx-vals='{"block":"cardio"}'
+                    hx-target="#session-header"
+                    hx-swap="outerHTML"
+                >
+                    Cardio</button
+                ><button
+                    hx-post="/sessions/{{ sid }}/block"
+                    hx-vals='{"block":"strength"}'
+                    hx-target="#session-header"
+                    hx-swap="outerHTML"
+                >
+                    Strength</button
+                ><button
+                    hx-post="/sessions/{{ sid }}/block"
+                    hx-vals='{"block":"cooldown"}'
+                    hx-target="#session-header"
+                    hx-swap="outerHTML"
+                >
+                    Cool-down
+                </button></span
+            >
+            <form
+                method="post"
+                action="/sessions/{{ sid }}/end"
+                onsubmit="return confirm('End session?');"
+            >
+                <button>End session</button>
+            </form>
+            <a href="/sessions">Sessions</a
+            ><a href="/volunteer">Volunteer view</a>
+        </header>
+        <div class="controls">
+            <label
+                >Sort
+                <select id="sort">
+                    <option value="stable">Stable</option>
+                    <option value="need">By need</option>
+                </select></label
+            >
+            <form id="bulk-bar">
+                <input
+                    name="exercise"
+                    placeholder="exercise for checked cards"
+                    required
+                /><input
+                    name="target_reps"
+                    type="number"
+                    placeholder="reps"
+                /><button type="submit">Assign to checked</button
+                ><span id="bulk-result"></span>
+            </form>
+        </div>
+        <div
+            id="grid"
+            class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
+            sse-connect="/stream"
+            sse-swap="snapshot,card,location"
+        >
+            {{ cards|safe }}
+        </div>
+        <script>
+            var grid = document.getElementById("grid");
+            document
+                .getElementById("sort")
+                .addEventListener("change", function (e) {
+                    var cards = Array.prototype.slice.call(
+                        grid.querySelectorAll("[id^=card-]"),
+                    );
+                    if (e.target.value === "need") {
+                        cards.sort(function (a, b) {
+                            return (
+                                parseFloat(b.dataset.attention || 0) -
+                                parseFloat(a.dataset.attention || 0)
+                            );
+                        });
+                    } else {
+                        cards.sort(function (a, b) {
+                            return a.id.localeCompare(b.id);
+                        });
+                    }
+                    cards.forEach(function (c) {
+                        grid.appendChild(c);
+                    });
+                });
+            var t0 = Date.parse(
+                document.querySelector("[data-started]").dataset.started,
+            );
+            setInterval(function () {
+                var s = Math.max(0, Math.floor((Date.now() - t0) / 1000));
+                document.getElementById("elapsed").textContent =
+                    Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+            }, 1000);
+            document
+                .getElementById("bulk-bar")
+                .addEventListener("submit", function (e) {
+                    e.preventDefault();
+                    var f = new FormData(e.target);
+                    var ids = Array.prototype.map.call(
+                        document.querySelectorAll(".bulk-pick:checked"),
+                        function (el) {
+                            return parseInt(el.dataset.pid, 10);
+                        },
+                    );
+                    var reps = f.get("target_reps");
+                    fetch("/sessions/{{ sid }}/assignments/bulk", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                            participant_ids: ids,
+                            exercise: f.get("exercise"),
+                            target_reps: reps ? parseInt(reps, 10) : null,
+                        }),
+                    })
+                        .then(function (r) {
+                            return r.json();
+                        })
+                        .then(function (j) {
+                            document.getElementById("bulk-result").textContent =
+                                "assigned " +
+                                j.assigned +
+                                " (live " +
+                                j.delivered +
+                                ")";
+                        });
+                });
+        </script>
+    </body>
+</html>

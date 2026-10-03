@@ -1,0 +1,250 @@
+use axum::extract::State;
+use axum::http::header::{LOCATION, SET_COOKIE};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::{Form, Json};
+use serde::Deserialize;
+
+use crate::auth::{guard::session_cookie, password, tokens};
+use crate::error::AppError;
+use crate::routes::pages::{sitekey, LoginTemplate};
+use crate::routes::{bearer_token, sha256_hex};
+use crate::state::AppState;
+
+const SESSION_COOKIE: &str = "session";
+const WEB_MAX_AGE: i64 = 12 * 3600;
+
+#[derive(Deserialize)]
+pub struct LoginForm {
+    username: String,
+    password: String,
+    turnstile_token: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct AuthBody {
+    username: String,
+    password: String,
+    turnstile_token: Option<String>,
+}
+
+async fn check_turnstile(state: &AppState, token: Option<&str>) -> Result<(), AppError> {
+    state
+        .turnstile
+        .verify(token.unwrap_or(""))
+        .await
+        .map_err(AppError::BadRequest)
+}
+
+fn set_session_cookie(token: &str, max_age: i64) -> String {
+    format!(
+        "{SESSION_COOKIE}={token}; HttpOnly; Path=/; Max-Age={max_age}; SameSite=Lax; Secure"
+    )
+}
+
+/// Failed browser login re-renders the login page with an error banner
+/// (still 401) instead of a JSON error.
+fn login_error(message: &str) -> Response {
+    use askama::Template;
+    let html = LoginTemplate {
+        sitekey: sitekey(),
+        has_error: true,
+        error: message.to_string(),
+    }
+    .render()
+    .unwrap_or_else(|_| "login failed".to_string());
+    (StatusCode::UNAUTHORIZED, axum::response::Html(html)).into_response()
+}
+
+/// Staff browser login (instructor/volunteer only; participants use the app).
+pub async fn login(
+    State(state): State<AppState>,
+    Form(f): Form<LoginForm>,
+) -> Result<Response, AppError> {
+    check_turnstile(&state, f.turnstile_token.as_deref()).await?;
+    let row: Option<(i64, String, String)> = sqlx::query_as(
+        "SELECT id, role, password_hash FROM users WHERE username = $1",
+    )
+    .bind(&f.username)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?;
+    let Some((user_id, role, hash)) = row else {
+        return Ok(login_error("Invalid username or password"));
+    };
+    if role != "instructor" && role != "volunteer" {
+        return Ok(login_error("Invalid username or password"));
+    }
+    // Argon2 takes ~0.5s; never block the executor with it.
+    let pw = f.password.clone();
+    let ok = tokio::task::spawn_blocking(move || password::verify(&hash, &pw))
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+    if !ok {
+        return Ok(login_error("Invalid username or password"));
+    }
+    let (plain, hash) = tokens::generate();
+    tokens::create(&state.pool, user_id, tokens::TokenKind::Web, &hash)
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+    let dest = if role == "volunteer" { "/volunteer" } else { "/" };
+    let cookie = axum::http::HeaderValue::from_str(&set_session_cookie(&plain, WEB_MAX_AGE))
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+    Ok((
+        StatusCode::SEE_OTHER,
+        [(LOCATION, dest), (SET_COOKIE, cookie.to_str().unwrap())],
+        "",
+    )
+        .into_response())
+}
+
+/// Staff logout: revoke the session cookie, clear it, redirect to login.
+pub async fn logout(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    if let Some(token) = session_cookie(&headers) {
+        tokens::revoke(&state.pool, &sha256_hex(&token))
+            .await
+            .map_err(|e| AppError::Internal(e.to_string()))?;
+    }
+    Ok((
+        StatusCode::SEE_OTHER,
+        [
+            (LOCATION, "/login"),
+            (SET_COOKIE, "session=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax"),
+        ],
+        "",
+    )
+        .into_response())
+}
+
+/// Participant registration: user + pseudonymous participant + app token.
+pub async fn register(
+    State(state): State<AppState>,
+    Json(b): Json<AuthBody>,
+) -> Result<Response, AppError> {
+    check_turnstile(&state, b.turnstile_token.as_deref()).await?;
+    if b.username.trim().is_empty() || b.password.is_empty() {
+        return Err(AppError::BadRequest("username and password required".to_string()));
+    }
+    let pw = b.password.clone();
+    let hash = tokio::task::spawn_blocking(move || password::hash(&pw))
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?
+        .map_err(AppError::Internal)?;
+    let mut tx = state.pool.begin().await.map_err(|e| AppError::Internal(e.to_string()))?;
+    let user_id: i64 = match sqlx::query_scalar(
+        "INSERT INTO users (username, password_hash, role) VALUES ($1,$2,'participant') RETURNING id",
+    )
+    .bind(b.username.trim())
+    .bind(&hash)
+    .fetch_one(&mut *tx)
+    .await
+    {
+        Ok(id) => id,
+        Err(e) if is_unique_violation(&e) => {
+            return Err(AppError::Conflict("username taken".to_string()));
+        }
+        Err(e) => return Err(AppError::Internal(e.to_string())),
+    };
+    // Pseudonymous code; retry on the (unlikely) random collision.
+    // Each attempt runs in a savepoint: a failed INSERT aborts only the
+    // savepoint, so the retry (and the rest of the txn) can still succeed.
+    let mut tries = 0;
+    let participant_id: i64 = loop {
+        tries += 1;
+        let code = format!("P-{:04}", rand::random::<u16>() % 10000);
+        sqlx::query("SAVEPOINT pcode")
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| AppError::Internal(e.to_string()))?;
+        match sqlx::query_scalar(
+            "INSERT INTO participants (user_id, code) VALUES ($1,$2) RETURNING id",
+        )
+        .bind(user_id)
+        .bind(&code)
+        .fetch_one(&mut *tx)
+        .await
+        {
+            Ok(id) => break id,
+            Err(e) if is_unique_violation(&e) && tries < 10 => {
+                sqlx::query("ROLLBACK TO SAVEPOINT pcode")
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| AppError::Internal(e.to_string()))?;
+                continue;
+            }
+            Err(e) => return Err(AppError::Internal(e.to_string())),
+        }
+    };
+    let _ = participant_id;
+    let (plain, token_hash) = tokens::generate();
+    let exp = tokens::expiry(tokens::TokenKind::App);
+    sqlx::query(
+        "INSERT INTO auth_tokens (user_id, token_hash, kind, expires_at) VALUES ($1,$2,'app',$3)",
+    )
+    .bind(user_id)
+    .bind(&token_hash)
+    .bind(exp)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?;
+    tx.commit().await.map_err(|e| AppError::Internal(e.to_string()))?;
+    Ok((StatusCode::CREATED, Json(serde_json::json!({"token": plain, "expires_at": exp}))).into_response())
+}
+
+/// Participant app login.
+pub async fn app_login(
+    State(state): State<AppState>,
+    Json(b): Json<AuthBody>,
+) -> Result<Response, AppError> {
+    check_turnstile(&state, b.turnstile_token.as_deref()).await?;
+    let row: Option<(i64, String)> =
+        sqlx::query_as("SELECT id, password_hash FROM users WHERE username = $1")
+            .bind(&b.username)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(|e| AppError::Internal(e.to_string()))?;
+    let Some((user_id, hash)) = row else {
+        return Err(AppError::Unauthorized("invalid credentials".to_string()));
+    };
+    let pw = b.password.clone();
+    let ok = tokio::task::spawn_blocking(move || password::verify(&hash, &pw))
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+    if !ok {
+        return Err(AppError::Unauthorized("invalid credentials".to_string()));
+    }
+    let (plain, token_hash) = tokens::generate();
+    let exp = tokens::create(&state.pool, user_id, tokens::TokenKind::App, &token_hash)
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+    Ok((StatusCode::OK, Json(serde_json::json!({"token": plain, "expires_at": exp}))).into_response())
+}
+
+/// Participant app logout: revoke the bearer token.
+pub async fn app_logout(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    let Some(token) = bearer_token(&headers) else {
+        return Err(AppError::Unauthorized("missing token".to_string()));
+    };
+    let hash = sha256_hex(token);
+    let found = tokens::lookup(&state.pool, &hash)
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+    let Some(_) = found else {
+        return Err(AppError::Unauthorized("unknown token".to_string()));
+    };
+    tokens::revoke(&state.pool, &hash)
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+fn is_unique_violation(e: &sqlx::Error) -> bool {
+    e.as_database_error()
+        .is_some_and(|d| d.code().as_deref() == Some("23505"))
+}

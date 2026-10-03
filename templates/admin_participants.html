@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width,initial-scale=1" />
+        <link rel="stylesheet" href="/static/app.css" />
+        <title>Participants — Azrust</title>
+    </head>
+    <body class="bg-gray-100">
+        <main class="max-w-3xl mx-auto p-4">
+            <h1>Participants</h1>
+            <form method="post" action="/admin/participants">
+                <input name="code" placeholder="P-0142" required /><input
+                    name="rest_hr"
+                    type="number"
+                    placeholder="rest HR"
+                /><input
+                    name="max_hr"
+                    type="number"
+                    placeholder="max HR"
+                /><button>Create</button>
+            </form>
+            <table>
+                <thead>
+                    <tr>
+                        <th>Code</th>
+                        <th>Rest</th>
+                        <th>Max</th>
+                        <th>Device</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for p in rows %}
+                    <tr>
+                        <td>{{ p.code }}</td>
+                        <td>{{ p.rest }}</td>
+                        <td>{{ p.max }}</td>
+                        <td>{{ p.device }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </main>
+    </body>
+</html>

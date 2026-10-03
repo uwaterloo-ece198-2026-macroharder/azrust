@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width,initial-scale=1" />
+        <link rel="stylesheet" href="/static/app.css" />
+        <title>Login — Azrust</title>
+        <script
+            src="https://challenges.cloudflare.com/turnstile/v0/api.js"
+            async
+            defer
+        ></script>
+    </head>
+    <body class="bg-gray-100">
+        <main class="max-w-sm mx-auto mt-24 p-6 rounded-xl shadow bg-white">
+            <h1 class="text-xl font-bold mb-4">Instructor login</h1>
+            {% if has_error %}
+            <div class="error banner" role="alert">{{ error }}</div>
+            {% endif %}
+            <form method="post" action="/login" id="login-form">
+                <label
+                    >Username<input
+                        name="username"
+                        autocomplete="username"
+                        required /></label
+                ><label
+                    >Password<input
+                        name="password"
+                        type="password"
+                        autocomplete="current-password"
+                        required
+                /></label>
+                <div class="cf-turnstile" data-sitekey="{{ sitekey }}"></div>
+                <input
+                    type="hidden"
+                    name="turnstile_token"
+                    id="ts-token"
+                /><button type="submit">Log in</button>
+            </form>
+            <script>
+                document
+                    .getElementById("login-form")
+                    .addEventListener("submit", function () {
+                        var el = document.querySelector(
+                            "[name=cf-turnstile-response]",
+                        );
+                        if (el) {
+                            document.getElementById("ts-token").value =
+                                el.value;
+                        }
+                    });
+            </script>
+        </main>
+    </body>
+</html>

@@ -1,0 +1,319 @@
+use askama::Template;
+
+use crate::live::LiveEntry;
+
+/// Assembled dashboard card (Dashboard Design §3.3).
+pub struct CardData {
+    pub pid: i64,
+    pub code: String,
+    pub attention: f32,
+    pub hr: Option<i64>,
+    pub zone: Option<String>,
+    pub reps: Option<i64>,
+    pub intensity: Option<f64>,
+    pub quality_avg: Option<f64>,
+    pub battery: Option<i64>,
+    pub rpe: Option<i64>,
+    pub stale_secs: u64,
+    pub exercise: Option<String>,
+    pub target_reps: Option<i64>,
+    pub zone_low: Option<i64>,
+    pub zone_high: Option<i64>,
+}
+
+/// Latest assignment + zone for one participant in the open session.
+/// Degrades gracefully (Nones) when there is no open session or no rows.
+pub async fn card_data(pool: &sqlx::PgPool, e: &LiveEntry) -> CardData {
+    let session: Option<i64> =
+        sqlx::query_scalar("SELECT id FROM sessions WHERE ended_at IS NULL LIMIT 1")
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten()
+            .flatten();
+    let (exercise, target_reps, zone_low, zone_high) = match session {
+        Some(sid) => {
+            // NOTE: INTEGER columns decode to i32, never i64.
+            let a: Option<(String, Option<i32>)> = sqlx::query_as(
+                "SELECT exercise, target_reps FROM assignments
+                 WHERE session_id = $1 AND participant_id = $2
+                 ORDER BY assigned_at DESC LIMIT 1",
+            )
+            .bind(sid)
+            .bind(e.participant_id)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten();
+            let z: Option<(i32, i32)> = sqlx::query_as(
+                "SELECT low_bpm, high_bpm FROM session_zones
+                 WHERE session_id = $1 AND participant_id = $2",
+            )
+            .bind(sid)
+            .bind(e.participant_id)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten();
+            let (exercise, target_reps) = a
+                .map(|(ex, tr)| (Some(ex), tr.map(i64::from)))
+                .unwrap_or((None, None));
+            let (zone_low, zone_high) = z
+                .map(|(lo, hi)| (Some(i64::from(lo)), Some(i64::from(hi))))
+                .unwrap_or((None, None));
+            (exercise, target_reps, zone_low, zone_high)
+        }
+        None => (None, None, None, None),
+    };
+    let a = e.activity.as_ref();
+    let quality_avg = a.and_then(|v| v.get("quality")).and_then(|q| {
+        let vals = ["consistency", "rom", "smoothness"]
+            .iter()
+            .filter_map(|k| q.get(k).and_then(|v| v.as_f64()))
+            .collect::<Vec<_>>();
+        (!vals.is_empty()).then(|| vals.iter().sum::<f64>() / vals.len() as f64)
+    });
+    CardData {
+        pid: e.participant_id,
+        code: e.code.clone(),
+        attention: e.attention,
+        hr: a.and_then(|v| v.get("hr")).and_then(|v| v.as_i64()),
+        zone: a
+            .and_then(|v| v.get("zone"))
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+        reps: a.and_then(|v| v.get("reps")).and_then(|v| v.as_i64()),
+        intensity: a.and_then(|v| v.get("intensity")).and_then(|v| v.as_f64()),
+        quality_avg,
+        battery: e.battery,
+        rpe: e.rpe,
+        stale_secs: std::time::Instant::now()
+            .duration_since(e.last_frame_at)
+            .as_secs(),
+        exercise,
+        target_reps,
+        zone_low,
+        zone_high,
+    }
+}
+
+#[derive(Template)]
+#[template(path = "card.html")]
+struct CardTemplate {
+    pid: i64,
+    code: String,
+    attention: String,
+    hr: String,
+    zone_class: &'static str,
+    zone_icon: &'static str,
+    zone_label: String,
+    detail: String,
+    assign: String,
+    zone_range: String,
+    battery: String,
+    stale_class: &'static str,
+    stale_note: String,
+}
+
+/// Quality cutoff for the ✓ good / ! check indicator (Product §6.3; TBD).
+const QUALITY_GOOD_CUTOFF: f64 = 0.6;
+
+/// One-line assignment display shared by cards and the volunteer view.
+pub fn assignment_line(exercise: &Option<String>, target_reps: Option<i64>) -> String {
+    match (exercise, target_reps) {
+        (Some(ex), Some(t)) => format!("{ex} · {t} reps"),
+        (Some(ex), None) => ex.clone(),
+        _ => "—".to_string(),
+    }
+}
+
+pub fn render_card(d: &CardData) -> String {
+    let (zone_class, zone_icon, zone_label) = match d.zone.as_deref() {
+        Some("below") => ("zone-below", "▼", "below zone".to_string()),
+        Some("in") => ("zone-in", "●", "in zone".to_string()),
+        Some("above") => ("zone-above", "▲", "above zone".to_string()),
+        _ => ("zone-weak", "○", "signal weak".to_string()),
+    };
+    let hr = d.hr.map(|h| h.to_string()).unwrap_or_else(|| "—".to_string());
+    let mut parts = Vec::new();
+    if let Some(r) = d.reps {
+        parts.push(format!("reps {r}"));
+    }
+    if let Some(i) = d.intensity {
+        parts.push(format!("intensity {i:.2}"));
+    }
+    if let Some(q) = d.quality_avg {
+        let mark = if q >= QUALITY_GOOD_CUTOFF {
+            "✓ good"
+        } else {
+            "! check"
+        };
+        parts.push(format!("quality {mark} ({q:.2})"));
+    }
+    if let Some(rpe) = d.rpe {
+        parts.push(format!("RPE {rpe}"));
+    }
+    let detail = if parts.is_empty() {
+        "—".to_string()
+    } else {
+        parts.join(" · ")
+    };
+    let assign = assignment_line(&d.exercise, d.target_reps);
+    let zone_range = match (d.zone_low, d.zone_high) {
+        (Some(lo), Some(hi)) => format!("{lo}–{hi} bpm"),
+        _ => String::new(),
+    };
+    let battery = match d.battery {
+        Some(b) if b <= 20 => "⚠ low battery".to_string(),
+        Some(b) => format!("🔋 {b}%"),
+        None => String::new(),
+    };
+    let (stale_class, stale_note) = if d.stale_secs >= 15 {
+        ("stale", format!("stale · {}s ago", d.stale_secs))
+    } else {
+        ("", String::new())
+    };
+    CardTemplate {
+        pid: d.pid,
+        code: d.code.clone(),
+        attention: format!("{:.2}", d.attention),
+        hr,
+        zone_class,
+        zone_icon,
+        zone_label,
+        detail,
+        assign,
+        zone_range,
+        battery,
+        stale_class,
+        stale_note,
+    }
+    .render()
+    .unwrap_or_else(|_| format!("<div id=\"card-{}\">{}</div>", d.pid, d.code))
+}
+
+/// Full-grid snapshot: concatenated card fragments (SSE `snapshot` event).
+pub async fn snapshot_html(pool: &sqlx::PgPool, live: &crate::live::LiveState) -> String {
+    let mut entries = live.snapshot();
+    entries.sort_by_key(|e| e.participant_id);
+    let mut out = String::new();
+    for e in &entries {
+        out.push_str(&render_card(&card_data(pool, e).await));
+    }
+    out
+}
+
+/// One entry of the volunteer "who needs help now" ranking (Product §5.4).
+pub struct RankedEntry {
+    pub pid: i64,
+    pub code: String,
+    pub attention: f32,
+    pub reasons: Vec<String>,
+    pub assignment: String,
+    pub last_seen_secs_ago: u64,
+}
+
+/// Live participants sorted by attention score, highest need first.
+/// Battery-low is a flag reason, never ranked (ARCHITECTURE §4).
+pub async fn ranked_list(pool: &sqlx::PgPool, live: &crate::live::LiveState) -> Vec<RankedEntry> {
+    let now = std::time::Instant::now();
+    let mut entries = live.snapshot();
+    entries.sort_by(|a, b| {
+        b.attention
+            .partial_cmp(&a.attention)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let mut out = Vec::with_capacity(entries.len());
+    for e in &entries {
+        let stale_secs = now.duration_since(e.last_frame_at).as_secs();
+        let mut reasons: Vec<String> = crate::scorer::reasons(
+            &crate::scorer::from_activity(&e.activity, stale_secs),
+        )
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        if e.battery.is_some_and(|b| b <= 20) {
+            reasons.push("low battery".to_string());
+        }
+        let d = card_data(pool, e).await;
+        out.push(RankedEntry {
+            pid: e.participant_id,
+            code: e.code.clone(),
+            attention: e.attention,
+            reasons,
+            assignment: assignment_line(&d.exercise, d.target_reps),
+            last_seen_secs_ago: stale_secs,
+        });
+    }
+    out
+}
+
+/// Minimal page shell (Dashboard Design pages get the full base.html later).
+pub fn page_shell(title: &str, body: &str) -> String {
+    format!(
+        "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"/>\
+         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"/>\
+         <link rel=\"stylesheet\" href=\"/static/app.css\"/>\
+         <title>{title}</title></head>\
+         <body class=\"bg-gray-100 text-gray-900\"><main class=\"max-w-3xl mx-auto p-4\">{body}</main></body></html>"
+    )
+}
+
+/// Ranked volunteer list fragment + page (read-only: links only, no forms).
+pub fn render_vol_list(entries: &[RankedEntry]) -> String {
+    let mut items = String::new();
+    for (rank, e) in entries.iter().enumerate() {
+        let pct = (e.attention * 100.0).round() as u8;
+        let reasons = if e.reasons.is_empty() {
+            "doing fine".to_string()
+        } else {
+            e.reasons.join(" · ")
+        };
+        items.push_str(&format!(
+            "<li id=\"vol-{pid}\"><a href=\"/volunteer/{pid}\">\
+             <span class=\"rank\">#{rank}</span> \
+             <span class=\"code\">{code}</span> \
+             <span class=\"reason\">{reasons}</span> \
+             <span class=\"assign\">{assign}</span> \
+             <span class=\"attention-bar\" style=\"width:{pct}%\"></span>\
+             </a></li>",
+            pid = e.pid,
+            rank = rank + 1,
+            code = html_escape(&e.code),
+            reasons = html_escape(&reasons),
+            assign = html_escape(&e.assignment),
+            pct = pct,
+        ));
+    }
+    if items.is_empty() {
+        items.push_str("<li class=\"empty\">No live participants right now.</li>");
+    }
+    format!("<ol id=\"vol-list\">{items}</ol>")
+}
+
+/// Volunteer tap-through detail (Product §5.4): code, assignment, reason.
+pub fn render_vol_detail(e: &RankedEntry) -> String {
+    let reasons = if e.reasons.is_empty() {
+        "doing fine".to_string()
+    } else {
+        e.reasons.join(" · ")
+    };
+    let body = format!(
+        "<h1>{code}</h1><dl>\
+         <dt>Assigned</dt><dd>{assign}</dd>\
+         <dt>Why flagged</dt><dd>{reasons}</dd>\
+         <dt>Attention</dt><dd>{att:.2}</dd>\
+         <dt>Last seen</dt><dd>{ago}s ago</dd>\
+         </dl><p><a href=\"/volunteer\">Back to list</a></p>",
+        code = html_escape(&e.code),
+        assign = html_escape(&e.assignment),
+        reasons = html_escape(&reasons),
+        att = e.attention,
+        ago = e.last_seen_secs_ago,
+    );
+    page_shell(&e.code, &body)
+}
+
+pub(crate) fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}

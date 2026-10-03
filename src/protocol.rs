@@ -1,0 +1,190 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct Quality {
+    pub consistency: f64,
+    pub rom: f64,
+    pub smoothness: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct Activity {
+    pub hr: Option<i64>,
+    pub zone: Option<String>,
+    pub reps: Option<i64>,
+    pub intensity: Option<f64>,
+    pub rpe: Option<i64>,
+    pub quality: Option<Quality>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct Fix {
+    pub dt: i64,
+    pub lat: f64,
+    pub lon: f64,
+    pub acc: Option<f64>,
+    pub src: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct Location {
+    pub fixes: Vec<Fix>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct Frame {
+    pub seq: i64,
+    pub ts: i64,
+    pub dur: i64,
+    pub v: i64,
+    pub battery: Option<i64>,
+    pub activity: Option<Activity>,
+    pub location: Option<Location>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct FramesPacket {
+    pub boot_id: i64,
+    pub frames: Vec<Frame>,
+}
+
+/// Device → server messages (Protocol §3.1).
+/// Unknown `type` values map to `Ignored` so newer bands never break this server.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(tag = "type")]
+pub enum DeviceMessage {
+    #[serde(rename = "hello")]
+    Hello {
+        boot_id: i64,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        token: Option<String>,
+    },
+    #[serde(rename = "frames")]
+    Frames { boot_id: i64, frames: Vec<Frame> },
+    #[serde(rename = "command_ack")]
+    CommandAck {
+        cmd_id: i64,
+        status: CommandAckStatus,
+    },
+    #[serde(other)]
+    Ignored,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum CommandAckStatus {
+    Applied,
+    Ignored,
+    Error,
+}
+
+/// A server-to-device command body (Protocol §3.2).
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(tag = "cmd")]
+pub enum Command {
+    #[serde(rename = "set_zone")]
+    SetZone { low_bpm: i64, high_bpm: i64 },
+    #[serde(rename = "set_exercise")]
+    SetExercise {
+        exercise: String,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        category: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        target_reps: Option<i64>,
+    },
+    #[serde(rename = "cue")]
+    Cue { kind: String },
+}
+
+/// Server → device/client messages (Protocol §3.2).
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(tag = "type")]
+pub enum ServerMessage {
+    #[serde(rename = "welcome")]
+    Welcome {
+        server_time: i64,
+        acked_seq: Option<i64>,
+    },
+    #[serde(rename = "ack")]
+    Ack {
+        boot_id: i64,
+        acked_seq: i64,
+        server_time: i64,
+    },
+    #[serde(rename = "command")]
+    Command { cmd_id: i64, #[serde(flatten)] cmd: Command },
+    #[serde(rename = "error")]
+    Error { code: String, message: String },
+}
+
+// Whole-packet validation per API spec §1 + v3 delta.
+// Any failure rejects the entire packet (422); the caller maps Err -> invalid_frame.
+pub fn validate(packet: &FramesPacket, now_ms: i64) -> Result<(), String> {
+    if packet.frames.len() > 100 {
+        return Err("too many frames (max 100)".to_string());
+    }
+    let mut prev_seq: Option<i64> = None;
+    for (i, f) in packet.frames.iter().enumerate() {
+        if let Some(prev) = prev_seq {
+            if f.seq <= prev {
+                return Err(format!("frames[{i}].seq is not increasing"));
+            }
+        }
+        prev_seq = Some(f.seq);
+        if !(1000..=60000).contains(&f.dur) {
+            return Err(format!("frames[{i}].dur out of range 1000-60000"));
+        }
+        if f.ts > now_ms + 60_000 {
+            return Err(format!("frames[{i}].ts more than 60s in the future"));
+        }
+        if let Some(b) = f.battery {
+            if !(0..=100).contains(&b) {
+                return Err(format!("frames[{i}].battery out of range 0-100"));
+            }
+        }
+        if let Some(a) = &f.activity {
+            if let Some(hr) = a.hr {
+                if hr <= 0 {
+                    return Err(format!("frames[{i}].activity.hr must be positive"));
+                }
+            }
+            if let Some(z) = &a.zone {
+                if z != "below" && z != "in" && z != "above" {
+                    return Err(format!("frames[{i}].activity.zone must be below|in|above"));
+                }
+            }
+            if let Some(rpe) = a.rpe {
+                if !(1..=10).contains(&rpe) {
+                    return Err(format!("frames[{i}].activity.rpe out of range 1-10"));
+                }
+            }
+            if let Some(q) = &a.quality {
+                for (name, v) in [
+                    ("consistency", q.consistency),
+                    ("rom", q.rom),
+                    ("smoothness", q.smoothness),
+                ] {
+                    if !(0.0..=1.0).contains(&v) {
+                        return Err(format!(
+                            "frames[{i}].activity.quality.{name} out of range 0-1"
+                        ));
+                    }
+                }
+            }
+        }
+        if let Some(l) = &f.location {
+            if l.fixes.len() > 20 {
+                return Err(format!("frames[{i}].location too many fixes (max 20)"));
+            }
+            for (j, fix) in l.fixes.iter().enumerate() {
+                if !(-90.0..=90.0).contains(&fix.lat) {
+                    return Err(format!("frames[{i}].location.fixes[{j}].lat out of range"));
+                }
+                if !(-180.0..=180.0).contains(&fix.lon) {
+                    return Err(format!("frames[{i}].location.fixes[{j}].lon out of range"));
+                }
+            }
+        }
+    }
+    Ok(())
+}

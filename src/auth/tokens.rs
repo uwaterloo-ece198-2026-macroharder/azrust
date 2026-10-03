@@ -1,0 +1,89 @@
+use chrono::{DateTime, Duration, Utc};
+
+/// Opaque session tokens: 32 random bytes rendered hex; only the
+/// sha256 is stored (`auth_tokens.token_hash`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TokenKind {
+    Web,
+    App,
+}
+
+impl TokenKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Web => "web",
+            Self::App => "app",
+        }
+    }
+
+    /// Lifetimes per Backend §6.1: 12h web, 30d app.
+    pub fn ttl(&self) -> Duration {
+        match self {
+            Self::Web => Duration::hours(12),
+            Self::App => Duration::days(30),
+        }
+    }
+}
+
+pub struct Authed {
+    pub user_id: i64,
+    pub username: String,
+    pub role: String,
+}
+
+/// Returns (plaintext token, hex sha256 for storage).
+pub fn generate() -> (String, String) {
+    let bytes: [u8; 32] = rand::random();
+    let plain: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    (plain.clone(), crate::routes::sha256_hex(&plain))
+}
+
+pub fn expiry(kind: TokenKind) -> DateTime<Utc> {
+    Utc::now() + kind.ttl()
+}
+
+pub async fn create(
+    pool: &sqlx::PgPool,
+    user_id: i64,
+    kind: TokenKind,
+    hash: &str,
+) -> Result<DateTime<Utc>, sqlx::Error> {
+    let exp = expiry(kind);
+    sqlx::query(
+        "INSERT INTO auth_tokens (user_id, token_hash, kind, expires_at) VALUES ($1,$2,$3,$4)",
+    )
+    .bind(user_id)
+    .bind(hash)
+    .bind(kind.as_str())
+    .bind(exp)
+    .execute(pool)
+    .await?;
+    Ok(exp)
+}
+
+/// Resolve a token hash to its user; expired tokens do not resolve.
+pub async fn lookup(pool: &sqlx::PgPool, hash: &str) -> Result<Option<Authed>, sqlx::Error> {
+    sqlx::query_as::<_, (i64, String, String)>(
+        "SELECT u.id, u.username, u.role FROM auth_tokens t
+         JOIN users u ON u.id = t.user_id
+         WHERE t.token_hash = $1 AND t.expires_at > now()",
+    )
+    .bind(hash)
+    .fetch_optional(pool)
+    .await
+    .map(|opt| {
+        opt.map(|(user_id, username, role)| Authed {
+            user_id,
+            username,
+            role,
+        })
+    })
+}
+
+pub async fn revoke(pool: &sqlx::PgPool, hash: &str) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM auth_tokens WHERE token_hash = $1")
+        .bind(hash)
+        .execute(pool)
+        .await
+        .map(|_| ())
+}

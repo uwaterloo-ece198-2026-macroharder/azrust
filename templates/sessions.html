@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width,initial-scale=1" />
+        <link rel="stylesheet" href="/static/app.css" />
+        <title>Sessions — Azrust</title>
+    </head>
+    <body class="bg-gray-100">
+        <main class="max-w-3xl mx-auto p-4">
+            <p><a href="/">Back to grid</a></p>
+            <h1>Sessions</h1>
+            <form method="post" action="/sessions">
+                <select name="block">
+                    <option value="warmup">warmup</option>
+                    <option value="cardio">cardio</option>
+                    <option value="strength">strength</option>
+                    <option value="cooldown">cooldown</option></select
+                ><input name="notes" placeholder="notes" /><button>
+                    Start session
+                </button>
+            </form>
+            <table>
+                <thead>
+                    <tr>
+                        <th>ID</th>
+                        <th>Started</th>
+                        <th>Ended</th>
+                        <th>Block</th>
+                        <th></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for s in sessions %}
+                    <tr>
+                        <td>{{ s.id }}</td>
+                        <td>{{ s.started }}</td>
+                        <td>{{ s.ended }}</td>
+                        <td>{{ s.block }}</td>
+                        <td><a href="/sessions/{{ s.id }}">Review</a></td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </main>
+    </body>
+</html>
