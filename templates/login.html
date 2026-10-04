@@ -20,8 +20,7 @@
             {% if has_error %}
             <div class="error banner" role="alert">{{ error }}</div>
             {% endif %}
-            <form method="post" action="/login" id="login-form" class="flex-col"
-                  hx-post="/login" hx-target="body" hx-swap="outerHTML">
+            <form method="post" action="/login" id="login-form" class="flex-col">
                 <label
                     >Username<input
                         class="field w-full"
@@ -47,9 +46,14 @@
             </form>
             {% if turnstile_enabled %}
             <script>
-                // Explicit Turnstile render: tokens are single-use, so retain
-                // this surface's widget ID and reset it after each attempt
-                // before allowing a retry.
+                // Explicit Turnstile render for a plain-POST form. Cookies set
+                // by a navigation response are stored by every browser, while
+                // cookies set by an XHR (htmx) response are not always kept —
+                // and an unstored session looks exactly like "login loops
+                // back to /login". So this form navigates (303) instead of
+                // using htmx. Each load — including a re-rendered error page —
+                // renders a fresh widget, and the single-use token is redeemed
+                // exactly once on submit.
                 var tsWidgetId = null;
                 function renderTurnstileWidget() {
                     var el = document.getElementById("cf-turnstile-widget");
@@ -81,67 +85,23 @@
                 function onloadTurnstileCallback() {
                     renderTurnstileWidget();
                 }
-                function currentTurnstileToken() {
-                    var hidden = document.getElementById("ts-token");
-                    if (hidden && hidden.value) return hidden.value;
-                    var el = document.querySelector(
-                        "[name=cf-turnstile-response]",
-                    );
-                    return el && el.value ? el.value : "";
-                }
-                function resetTurnstileWidget() {
-                    var h = document.getElementById("ts-token");
-                    if (h) h.value = "";
-                    if (tsWidgetId !== null && window.turnstile) {
-                        try {
-                            window.turnstile.reset(tsWidgetId);
-                        } catch (e) {}
-                    }
-                }
                 (function () {
                     var form = document.getElementById("login-form");
                     if (!form) return;
-                    // Copy the Turnstile token into the hidden input on plain
-                    // submit (non-JS/htmx fallback path). Page navigates away,
-                    // so no reset is needed — the token is redeemed once.
+                    // Copy the token into the hidden input before submit. The
+                    // widget's own `cf-turnstile-response` field also submits
+                    // natively — the server accepts either name.
                     form.addEventListener("submit", function () {
-                        var t = currentTurnstileToken();
-                        if (t) {
-                            document.getElementById("ts-token").value = t;
+                        var hidden = document.getElementById("ts-token");
+                        if (hidden && hidden.value) return;
+                        var el = document.querySelector(
+                            "[name=cf-turnstile-response]",
+                        );
+                        if (el && el.value && hidden) {
+                            hidden.value = el.value;
                         }
-                    });
-                    // htmx serializes the form before `submit` listeners run,
-                    // so inject the token via `htmx:configRequest`, which htmx
-                    // fires after serialization but before the XHR is sent.
-                    // Without this the POST goes out with an empty token and
-                    // the server rejects it with "Turnstile verification failed".
-                    form.addEventListener("htmx:configRequest", function (e) {
-                        var t = currentTurnstileToken();
-                        if (t) {
-                            e.detail.parameters["turnstile_token"] = t;
-                        }
-                    });
-                    // Single-use token: reset after the request completes so a
-                    // retry gets a fresh token.
-                    form.addEventListener("htmx:afterRequest", function () {
-                        resetTurnstileWidget();
                     });
                 })();
-                // After an htmx error swap, the widget node is replaced — the
-                // Turnstile script won't auto-render it, so render explicitly.
-                document.addEventListener("htmx:afterSwap", function () {
-                    tsWidgetId = null;
-                    renderTurnstileWidget();
-                    var form = document.getElementById("login-form");
-                    if (form) {
-                        form.addEventListener("htmx:configRequest", function (e) {
-                            var t = currentTurnstileToken();
-                            if (t) {
-                                e.detail.parameters["turnstile_token"] = t;
-                            }
-                        });
-                    }
-                });
             </script>
             {% endif %}
         </main>
