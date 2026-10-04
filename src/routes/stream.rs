@@ -32,14 +32,27 @@ pub async fn stream(
         loop {
             match sub.recv().await {
                 Ok(BroadcastMsg::Card { participant_id }) => {
-                    let html = match state.live.get(participant_id) {
-                        Some(e) => {
-                            dashboard::render_card(
-                                &dashboard::card_data(&state.pool, &e).await,
-                            )
-                        }
-                        None => continue,
+                    let Some(e) = state.live.get(participant_id) else {
+                        continue;
                     };
+                    // Location is a separate JSON event (Dashboard §4; grid
+                    // ignores it, detail islands may subscribe).
+                    if let Some(loc) = &e.location {
+                        let payload = serde_json::json!({
+                            "participant_id": participant_id,
+                            "fixes": loc.get("fixes").cloned().unwrap_or(serde_json::Value::Null),
+                            "ts": e.last_seen.timestamp_millis(),
+                        });
+                        if tx
+                            .send(Ok(Event::default().event("location").data(payload.to_string())))
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    let html = dashboard::render_card_oob(
+                        &dashboard::card_data(&state.pool, &e).await,
+                    );
                     if tx
                         .send(Ok(Event::default().event("card").data(html)))
                         .is_err()

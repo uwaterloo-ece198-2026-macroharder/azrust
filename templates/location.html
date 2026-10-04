@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width,initial-scale=1" />
+        {% include "_tw.html" %}
+        <title>{{ code }} location — Azrust</title>
+    </head>
+    <body>
+        {% include "_header.html" %}
+        <main class="max-w-4xl mx-auto p-4">
+            <h1>Location history — {{ code }}</h1>
+            <div class="tbl-wrap">
+            <table class="tbl">
+                <thead>
+                    <tr>
+                        <th>Time</th>
+                        <th>Lat</th>
+                        <th>Lon</th>
+                        <th>Accuracy</th>
+                        <th>Source</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for r in rows %}
+                    <tr>
+                        <td>{{ r.ts }}</td>
+                        <td>{{ r.lat }}</td>
+                        <td>{{ r.lon }}</td>
+                        <td>{{ r.acc }}</td>
+                        <td>{{ r.src }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+            </div>
+            <p><a href="/participants/{{ pid }}">Back to participant</a></p>
+        </main>
+    </body>
+</html>

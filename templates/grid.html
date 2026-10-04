@@ -23,7 +23,8 @@
                     <option value="need">By need</option>
                 </select></label
             >
-            <form id="bulk-bar">
+            <form method="post" action="/sessions/{{ sid }}/assignments/bulk"
+                  id="bulk-bar">
                 <input
                     class="field"
                     name="exercise"
@@ -32,47 +33,168 @@
                     required
                 /><input
                     class="field"
+                    name="category"
+                    placeholder="category"
+                    aria-label="Category"
+                /><input
+                    class="field"
                     name="target_reps"
                     type="number"
                     placeholder="reps"
                     aria-label="Target reps"
-                /><button type="submit" class="btn btn-primary">Assign to checked</button
-                ><span id="bulk-result"></span>
+                /><input
+                    class="field"
+                    name="target_note"
+                    placeholder="note"
+                    aria-label="Target note"
+                /><label class="inline-flex items-center gap-1"
+                    ><input type="checkbox" id="select-visible" /> Select visible</label
+                ><button type="submit" class="btn btn-primary">Assign to checked</button
+                ><span id="bulk-result" class="text-sm"></span>
             </form>
         </div>
+        <div sse-connect="/stream">
         <div
             id="grid"
             class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
-            sse-connect="/stream"
-            sse-swap="snapshot,card,location"
+            sse-swap="snapshot"
         >
             {{ cards|safe }}
+        </div>
+        <!-- Card/location deltas are OOB-only: hx-swap="none" means the
+             main swap is a no-op and just the out-of-band card patch
+             applies. Without this, every card/location event would
+             innerHTML-swap the whole grid (cards vanish). -->
+        <div sse-swap="card,location" hx-swap="none" class="hidden" aria-hidden="true"></div>
         </div>
         </main>
         <script>
             var grid = document.getElementById("grid");
-            document
-                .getElementById("sort")
-                .addEventListener("change", function (e) {
-                    var cards = Array.prototype.slice.call(
-                        grid.querySelectorAll("[id^=card-]"),
-                    );
-                    if (e.target.value === "need") {
-                        cards.sort(function (a, b) {
-                            return (
-                                parseFloat(b.dataset.attention || 0) -
-                                parseFloat(a.dataset.attention || 0)
-                            );
-                        });
-                    } else {
-                        cards.sort(function (a, b) {
-                            return a.id.localeCompare(b.id);
-                        });
-                    }
-                    cards.forEach(function (c) {
-                        grid.appendChild(c);
+            // Stable order snapshot: restore server-rendered placement when
+            // the toggle returns to "stable" (nothing jumps while reading).
+            var stableOrder = Array.prototype.map.call(
+                grid.querySelectorAll("[id^=card-]"),
+                function (c) { return c.id; },
+            );
+            var sortSel = document.getElementById("sort");
+            function applySort(mode) {
+                var cards = Array.prototype.slice.call(
+                    grid.querySelectorAll("[id^=card-]"),
+                );
+                if (mode === "need") {
+                    cards.sort(function (a, b) {
+                        return (
+                            parseFloat(b.dataset.attention || 0) -
+                            parseFloat(a.dataset.attention || 0)
+                        );
                     });
-                });
+                } else {
+                    cards.sort(function (a, b) {
+                        return stableOrder.indexOf(a.id) - stableOrder.indexOf(b.id);
+                    });
+                }
+                cards.forEach(function (c) { grid.appendChild(c); });
+                try { localStorage.setItem("azrust-sort", mode); } catch (e) {}
+            }
+            sortSel.addEventListener("change", function (e) {
+                applySort(e.target.value);
+            });
+            try {
+                var saved = localStorage.getItem("azrust-sort");
+                if (saved && saved !== "stable") {
+                    sortSel.value = saved;
+                    applySort(saved);
+                }
+            } catch (e) {}
+            // Keep the stable baseline current when a snapshot replaces cards.
+            document.body.addEventListener("htmx:sseBeforeMessage", function (ev) {
+                if (ev.detail && ev.detail.type === "snapshot") {
+                    var tmp = document.createElement("div");
+                    tmp.innerHTML = ev.detail.data || "";
+                    stableOrder = Array.prototype.map.call(
+                        tmp.querySelectorAll("[id^=card-]"),
+                        function (c) { return c.id; },
+                    );
+                }
+            });
+            // New participants have no existing card to OOB-replace, so htmx
+            // fires htmx:oobErrorNoTarget and would otherwise drop them.
+            // Append newcomers to the grid instead (until the next snapshot
+            // re-baselines the order).
+            document.body.addEventListener("htmx:oobErrorNoTarget", function (ev) {
+                var content = ev.detail && ev.detail.content;
+                if (!content || !content.id || content.id.indexOf("card-") !== 0) return;
+                if (document.getElementById(content.id)) return;
+                grid.appendChild(content);
+                if (window.htmx) htmx.process(content);
+                if (stableOrder.indexOf(content.id) === -1) stableOrder.push(content.id);
+                applySort(sortSel.value);
+            });
+
+            // Group-assign bar always goes through fetch (form JSON-ified),
+            // then refreshed card fragments are swapped in place.
+            document
+                .getElementById("bulk-bar")
+                .addEventListener("submit", function (e) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    var f = new FormData(e.target);
+                    var ids = Array.prototype.map.call(
+                        document.querySelectorAll(".bulk-pick:checked"),
+                        function (el) { return parseInt(el.dataset.pid, 10); },
+                    );
+                    var errs = document.getElementById("bulk-result");
+                    if (!ids.length) {
+                        errs.textContent = "select at least one card";
+                        return;
+                    }
+                    var reps = f.get("target_reps");
+                    fetch("/sessions/{{ sid }}/assignments/bulk", {
+                        method: "POST",
+                        headers: {
+                            "Content-Type": "application/json",
+                            "HX-Request": "true",
+                        },
+                        body: JSON.stringify({
+                            participant_ids: ids,
+                            exercise: f.get("exercise"),
+                            category: f.get("category") || null,
+                            target_reps: reps ? parseInt(reps, 10) : null,
+                            target_note: f.get("target_note") || null,
+                        }),
+                    })
+                        .then(function (r) {
+                            if (!r.ok) {
+                                return r.text().then(function (t) {
+                                    throw new Error(t || "HTTP " + r.status);
+                                });
+                            }
+                            return r.text();
+                        })
+                        .then(function (html) {
+                            // Server returns refreshed card fragments + an
+                            // OOB #bulk-result summary.
+                            var tmp = document.createElement("div");
+                            tmp.innerHTML = html;
+                            Array.prototype.forEach.call(
+                                tmp.querySelectorAll("[id^=card-]"),
+                                function (card) {
+                                    var cur = document.getElementById(card.id);
+                                    if (cur) {
+                                        cur.outerHTML = card.outerHTML;
+                                        if (window.htmx) htmx.process(document.getElementById(card.id));
+                                    }
+                                },
+                            );
+                            var res = tmp.querySelector("#bulk-result");
+                            if (res) errs.textContent = res.textContent;
+                            applySort(sortSel.value);
+                        })
+                        .catch(function (err) {
+                            errs.textContent =
+                                "assign failed: " + String(err.message || err);
+                        });
+                }, { capture: true });
             var t0 = Date.parse(
                 document.querySelector("[data-started]").dataset.started,
             );
@@ -86,39 +208,16 @@
                     ":" +
                     String(sec).padStart(2, "0");
             }, 1000);
-            document
-                .getElementById("bulk-bar")
-                .addEventListener("submit", function (e) {
-                    e.preventDefault();
-                    var f = new FormData(e.target);
-                    var ids = Array.prototype.map.call(
-                        document.querySelectorAll(".bulk-pick:checked"),
-                        function (el) {
-                            return parseInt(el.dataset.pid, 10);
-                        },
-                    );
-                    var reps = f.get("target_reps");
-                    fetch("/sessions/{{ sid }}/assignments/bulk", {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({
-                            participant_ids: ids,
-                            exercise: f.get("exercise"),
-                            target_reps: reps ? parseInt(reps, 10) : null,
-                        }),
-                    })
-                        .then(function (r) {
-                            return r.json();
-                        })
-                        .then(function (j) {
-                            document.getElementById("bulk-result").textContent =
-                                "assigned " +
-                                j.assigned +
-                                " (live " +
-                                j.delivered +
-                                ")";
+            var sv = document.getElementById("select-visible");
+            if (sv) {
+                sv.addEventListener("change", function (e) {
+                    document
+                        .querySelectorAll("#grid .bulk-pick")
+                        .forEach(function (c) {
+                            c.checked = e.target.checked;
                         });
                 });
+            }
         </script>
     </body>
 </html>

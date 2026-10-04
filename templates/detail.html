@@ -15,43 +15,14 @@
         <main class="max-w-3xl mx-auto p-4">
             <h1 class="font-mono text-xl">{{ code }}</h1>
             <p>Rest HR {{ rest }} · Max HR {{ max }}</p>
-            <section>
-                <h2>Current assignment</h2>
-                <p>{{ assignment }}</p>
-                <h2>Target zone</h2>
-                <p>{{ zone }}</p>
-                <form method="post" action="/participants/{{ pid }}/zone">
-                    <input
-                        class="field"
-                        name="low_bpm"
-                        type="number"
-                        placeholder="low"
-                        aria-label="Low BPM"
-                    /><input
-                        class="field"
-                        name="high_bpm"
-                        type="number"
-                        placeholder="high"
-                        aria-label="High BPM"
-                    /><button class="btn btn-primary">Set zone</button>
-                </form>
-                <form method="post" action="/participants/{{ pid }}/assign">
-                    <input class="field" name="exercise" placeholder="exercise" aria-label="Exercise" /><input
-                        class="field"
-                        name="target_reps"
-                        type="number"
-                        placeholder="reps"
-                        aria-label="Target reps"
-                    /><button class="btn btn-primary">Assign</button>
-                </form>
-            </section>
+            {% include "detail_panel.html" %}
             <section class="card">
                 <h2 class="mt-0">History</h2>
                 <div id="chart-{{ pid }}" data-pid="{{ pid }}">
                     <canvas></canvas>
                 </div>
                 <p>
-                    <a href="/api/participants/{{ pid }}/records?type=location"
+                    <a href="/participants/{{ pid }}/location"
                         >Location history</a
                     >
                 </p>

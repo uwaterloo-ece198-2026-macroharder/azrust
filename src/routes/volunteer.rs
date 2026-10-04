@@ -10,6 +10,23 @@ use crate::auth::guard::StaffAuth;
 use crate::dashboard;
 use crate::error::AppError;
 use crate::state::AppState;
+use askama::Template;
+
+#[derive(Template)]
+#[template(path = "volunteer.html")]
+struct VolunteerTemplate {
+    list: String,
+}
+
+#[derive(Template)]
+#[template(path = "volunteer_detail.html")]
+struct VolunteerDetailTemplate {
+    code: String,
+    assignment: String,
+    reasons: String,
+    attention: String,
+    last_seen: String,
+}
 
 /// Ranked read-only "who needs help now" page (Product §5.4, Dashboard §3.6).
 /// Links only — no forms, no write controls; enforcement is server-side.
@@ -18,11 +35,11 @@ pub async fn list(
     _auth: StaffAuth,
 ) -> Result<Html<String>, AppError> {
     let entries = dashboard::ranked_list(&state.pool, &state.live).await;
-    let body = format!(
-        "<h1>Who needs help now</h1>{}<p class=\"advisory\">Advisory — the instructor decides.</p>",
-        dashboard::render_vol_list(&entries)
-    );
-    Ok(Html(dashboard::page_shell("Volunteer", &body)))
+    let list = dashboard::render_vol_list(&entries);
+    VolunteerTemplate { list }
+        .render()
+        .map(Html)
+        .map_err(|e| AppError::Internal(e.to_string()))
 }
 
 /// Volunteer tap-through: code, assignment, and flag reason only.
@@ -33,7 +50,23 @@ pub async fn detail(
 ) -> Result<Html<String>, AppError> {
     let entries = dashboard::ranked_list(&state.pool, &state.live).await;
     match entries.iter().find(|e| e.pid == pid) {
-        Some(e) => Ok(Html(dashboard::render_vol_detail(e))),
+        Some(e) => {
+            let reasons = if e.reasons.is_empty() {
+                "doing fine".to_string()
+            } else {
+                e.reasons.join(" · ")
+            };
+            VolunteerDetailTemplate {
+                code: e.code.clone(),
+                assignment: e.assignment.clone(),
+                reasons,
+                attention: format!("{:.2}", e.attention),
+                last_seen: format!("{}s ago", e.last_seen_secs_ago),
+            }
+            .render()
+            .map(Html)
+            .map_err(|e| AppError::Internal(e.to_string()))
+        }
         None => Err(AppError::NotFound("unknown participant".to_string())),
     }
 }

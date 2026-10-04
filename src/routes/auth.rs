@@ -42,9 +42,8 @@ fn set_session_cookie(token: &str, max_age: i64) -> String {
     )
 }
 
-/// Failed browser login re-renders the login page with an error banner
-/// (still 401) instead of a JSON error.
-fn login_error(message: &str, turnstile_enabled: bool) -> Response {
+/// Failed browser login re-renders the login page with an error banner.
+fn login_error(message: &str, status: StatusCode, turnstile_enabled: bool) -> Response {
     use askama::Template;
     let html = LoginTemplate {
         sitekey: sitekey(),
@@ -54,15 +53,60 @@ fn login_error(message: &str, turnstile_enabled: bool) -> Response {
     }
     .render()
     .unwrap_or_else(|_| "login failed".to_string());
-    (StatusCode::UNAUTHORIZED, axum::response::Html(html)).into_response()
+    (status, axum::response::Html(html)).into_response()
+}
+
+/// Redirect target: htmx requests get `HX-Redirect` so the browser does a
+/// full navigation; plain posts get a classic 303.
+fn login_redirect(headers: &HeaderMap, dest: &str, cookie: &str) -> Result<Response, AppError> {
+    let cookie = axum::http::HeaderValue::from_str(cookie)
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+    let mut res = if headers.contains_key("hx-request") {
+        let mut r = (StatusCode::OK, "").into_response();
+        r.headers_mut().insert(
+            axum::http::HeaderName::from_static("hx-redirect"),
+            axum::http::HeaderValue::from_str(dest)
+                .map_err(|e| AppError::Internal(e.to_string()))?,
+        );
+        r
+    } else {
+        let mut r = (StatusCode::SEE_OTHER, "").into_response();
+        r.headers_mut().insert(
+            LOCATION,
+            axum::http::HeaderValue::from_str(dest)
+                .map_err(|e| AppError::Internal(e.to_string()))?,
+        );
+        r
+    };
+    res.headers_mut().insert(SET_COOKIE, cookie);
+    Ok(res)
 }
 
 /// Staff browser login (instructor/volunteer only; participants use the app).
 pub async fn login(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Form(f): Form<LoginForm>,
 ) -> Result<Response, AppError> {
-    check_turnstile(&state, f.turnstile_token.as_deref()).await?;
+    // Rate-limit staff login per username (spec: IP+username; the router is
+    // served without ConnectInfo in v1, so username is the available key).
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    f.username.hash(&mut h);
+    if !state.limiter.check(h.finish() as i64) {
+        return Ok(login_error(
+            "Too many attempts — wait a moment",
+            StatusCode::TOO_MANY_REQUESTS,
+            state.turnstile.is_enabled(),
+        ));
+    }
+    if let Err(_) = check_turnstile(&state, f.turnstile_token.as_deref()).await {
+        return Ok(login_error(
+            "Turnstile verification failed",
+            StatusCode::BAD_REQUEST,
+            state.turnstile.is_enabled(),
+        ));
+    }
     let row: Option<(i64, String, String)> = sqlx::query_as(
         "SELECT id, role, password_hash FROM users WHERE username = $1",
     )
@@ -73,12 +117,14 @@ pub async fn login(
     let Some((user_id, role, hash)) = row else {
         return Ok(login_error(
             "Invalid username or password",
+            StatusCode::UNAUTHORIZED,
             state.turnstile.is_enabled(),
         ));
     };
     if role != "instructor" && role != "volunteer" {
         return Ok(login_error(
             "Invalid username or password",
+            StatusCode::UNAUTHORIZED,
             state.turnstile.is_enabled(),
         ));
     }
@@ -90,6 +136,7 @@ pub async fn login(
     if !ok {
         return Ok(login_error(
             "Invalid username or password",
+            StatusCode::UNAUTHORIZED,
             state.turnstile.is_enabled(),
         ));
     }
@@ -98,14 +145,7 @@ pub async fn login(
         .await
         .map_err(|e| AppError::Internal(e.to_string()))?;
     let dest = if role == "volunteer" { "/volunteer" } else { "/" };
-    let cookie = axum::http::HeaderValue::from_str(&set_session_cookie(&plain, WEB_MAX_AGE))
-        .map_err(|e| AppError::Internal(e.to_string()))?;
-    Ok((
-        StatusCode::SEE_OTHER,
-        [(LOCATION, dest), (SET_COOKIE, cookie.to_str().unwrap())],
-        "",
-    )
-        .into_response())
+    login_redirect(&headers, dest, &set_session_cookie(&plain, WEB_MAX_AGE))
 }
 
 /// Staff logout: revoke the session cookie, clear it, redirect to login.

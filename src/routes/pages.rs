@@ -81,7 +81,10 @@ pub async fn grid(
     let Some((sid, started_at, block)) = session else {
         return Ok(Html(dashboard::page_shell(
             "Live grid",
-            "<p>No active session — <a href=\"/sessions\">start one</a> to see live data.</p>",
+            "<section class=\"card\"><h2 class=\"mt-0\">No active session</h2>\
+             <p>Start one to see live data.</p>\
+             <form method=\"post\" action=\"/sessions\">\
+             <button class=\"btn btn-primary\">Start session</button></form></section>",
         )));
     };
     let cards = dashboard::snapshot_html(&state.pool, &state.live).await;
@@ -109,6 +112,8 @@ struct DetailTemplate {
     max: String,
     assignment: String,
     zone: String,
+    /// Used by the shared detail_panel.html include (empty on first render).
+    cmd_status: String,
 }
 
 pub async fn detail(
@@ -151,10 +156,91 @@ pub async fn detail(
                 (Some(lo), Some(hi)) => format!("{lo}–{hi} bpm"),
                 _ => "—".to_string(),
             },
+            cmd_status: String::new(),
         }
         .render()
         .map_err(|e| AppError::Internal(e.to_string()))?,
     ))
+}
+
+#[derive(Template)]
+#[template(path = "location.html")]
+struct LocationTemplate {
+    pid: i64,
+    code: String,
+    rows: Vec<LocationRow>,
+}
+
+struct LocationRow {
+    ts: String,
+    lat: String,
+    lon: String,
+    acc: String,
+    src: String,
+}
+
+/// Location history as a plain table (Dashboard §3.4: no map in v1).
+pub async fn location(
+    State(state): State<AppState>,
+    _auth: InstructorAuth,
+    Path(pid): Path<i64>,
+) -> Result<Html<String>, AppError> {
+    let code: Option<String> =
+        sqlx::query_scalar("SELECT code FROM participants WHERE id = $1")
+            .bind(pid)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(|e| AppError::Internal(e.to_string()))?
+            .flatten();
+    let Some(code) = code else {
+        return Err(AppError::NotFound("unknown participant".to_string()));
+    };
+    let rows: Vec<(chrono::DateTime<chrono::Utc>, serde_json::Value)> = sqlx::query_as(
+        "SELECT ts, data FROM records
+         WHERE participant_id = $1 AND type = 'location'
+         ORDER BY ts DESC LIMIT 500",
+    )
+    .bind(pid)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?;
+    let rows = rows
+        .into_iter()
+        .flat_map(|(ts, data)| {
+            let fixes = data
+                .get("fixes")
+                .and_then(|f| f.as_array().cloned())
+                .unwrap_or_default();
+            let ts = ts.format("%Y-%m-%d %H:%M:%S").to_string();
+            if fixes.is_empty() {
+                return vec![LocationRow {
+                    ts,
+                    lat: "—".to_string(),
+                    lon: "—".to_string(),
+                    acc: "—".to_string(),
+                    src: "—".to_string(),
+                }];
+            }
+            fixes
+                .into_iter()
+                .map(|f| LocationRow {
+                    ts: ts.clone(),
+                    lat: f.get("lat").map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
+                    lon: f.get("lon").map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
+                    acc: f.get("acc").map(|v| format!("{v} m")).unwrap_or_else(|| "—".into()),
+                    src: f
+                        .get("src")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("—")
+                        .to_string(),
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    LocationTemplate { pid, code, rows }
+        .render()
+        .map(Html)
+        .map_err(|e| AppError::Internal(e.to_string()))
 }
 
 #[derive(Template)]
@@ -168,14 +254,24 @@ struct SessionRow {
     started: String,
     ended: String,
     block: String,
+    participants: i64,
+    frames: i64,
 }
 
 pub async fn sessions(
     State(state): State<AppState>,
     _auth: InstructorAuth,
 ) -> Result<Html<String>, AppError> {
-    let rows: Vec<(i64, chrono::DateTime<chrono::Utc>, Option<chrono::DateTime<chrono::Utc>>, Option<String>)> =
-        sqlx::query_as("SELECT id, started_at, ended_at, block FROM sessions ORDER BY started_at DESC")
+    let rows: Vec<(i64, chrono::DateTime<chrono::Utc>, Option<chrono::DateTime<chrono::Utc>>, Option<String>, Option<i64>, Option<i64>)> =
+        sqlx::query_as(
+            "SELECT s.id, s.started_at, s.ended_at, s.block,
+                    COUNT(DISTINCT r.participant_id) AS participants,
+                    COUNT(r.id) AS frames
+             FROM sessions s
+             LEFT JOIN records r ON r.session_id = s.id
+             GROUP BY s.id, s.started_at, s.ended_at, s.block
+             ORDER BY s.started_at DESC",
+        )
             .fetch_all(&state.pool)
             .await
             .map_err(|e| AppError::Internal(e.to_string()))?;
@@ -183,11 +279,13 @@ pub async fn sessions(
         SessionsTemplate {
             sessions: rows
                 .into_iter()
-                .map(|(id, started, ended, block)| SessionRow {
+                .map(|(id, started, ended, block, participants, frames)| SessionRow {
                     id,
                     started: started.to_rfc3339(),
                     ended: ended.map(|e| e.to_rfc3339()).unwrap_or_else(|| "open".to_string()),
                     block: block.unwrap_or_else(|| "—".to_string()),
+                    participants: participants.unwrap_or(0),
+                    frames: frames.unwrap_or(0),
                 })
                 .collect(),
         }
@@ -243,7 +341,14 @@ pub async fn session_detail(
                     num(p.avg_quality.rom),
                     num(p.avg_quality.smoothness)
                 ),
-                rpe: p.rpe.max.map(|m| format!("max {m} (n={})", p.rpe.count)).unwrap_or_else(|| "—".to_string()),
+                rpe: match (p.rpe.max, p.rpe.last) {
+                    (Some(m), last) => format!(
+                        "max {m}{} (n={})",
+                        last.map(|l| format!(", last {l}")).unwrap_or_default(),
+                        p.rpe.count
+                    ),
+                    (None, _) => "—".to_string(),
+                },
                 assigned: dashboard::assignment_line(
                     &p.assigned.as_ref().map(|a| a.exercise.clone()),
                     p.assigned.as_ref().and_then(|a| a.target_reps),
@@ -392,6 +497,7 @@ struct AdminParticipantsTemplate {
 }
 
 struct AdminParticipantRow {
+    id: i64,
     code: String,
     rest: String,
     max: String,
@@ -402,8 +508,8 @@ pub async fn admin_participants(
     State(state): State<AppState>,
     _auth: InstructorAuth,
 ) -> Result<Html<String>, AppError> {
-    let rows: Vec<(String, Option<i32>, Option<i32>, Option<String>)> = sqlx::query_as(
-        "SELECT p.code, p.rest_hr, p.max_hr, d.hw_id FROM participants p
+    let rows: Vec<(i64, String, Option<i32>, Option<i32>, Option<String>)> = sqlx::query_as(
+        "SELECT p.id, p.code, p.rest_hr, p.max_hr, d.hw_id FROM participants p
          LEFT JOIN device_links l ON l.participant_id = p.id AND l.unlinked_at IS NULL
          LEFT JOIN devices d ON d.id = l.device_id
          WHERE p.archived_at IS NULL ORDER BY p.code",
@@ -416,7 +522,8 @@ pub async fn admin_participants(
         AdminParticipantsTemplate {
             rows: rows
                 .into_iter()
-                .map(|(code, rest, max, device)| AdminParticipantRow {
+                .map(|(id, code, rest, max, device)| AdminParticipantRow {
+                    id,
                     code,
                     rest: opt(rest),
                     max: opt(max),
@@ -449,20 +556,33 @@ fn opt_int(s: Option<String>) -> Result<Option<i32>, AppError> {
 pub async fn admin_create_participant(
     State(state): State<AppState>,
     _auth: InstructorAuth,
+    headers: HeaderMap,
     Form(f): Form<ParticipantForm>,
 ) -> Result<Response, AppError> {
     if f.code.trim().is_empty() {
         return Err(AppError::BadRequest("code required".to_string()));
     }
-    let r = sqlx::query(
-        "INSERT INTO participants (code, rest_hr, max_hr) VALUES ($1,$2,$3)",
+    let r = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO participants (code, rest_hr, max_hr) VALUES ($1,$2,$3) RETURNING id",
     )
     .bind(f.code.trim())
     .bind(opt_int(f.rest_hr)?)
     .bind(opt_int(f.max_hr)?)
-    .execute(&state.pool)
+    .fetch_one(&state.pool)
     .await;
     match r {
+        Ok(id) if headers.contains_key("hx-request") => {
+            Ok(Html(format!(
+                "<tr><td>{}</td><td></td><td></td><td>—</td>\
+                 <td><form method=\"post\" action=\"/admin/participants/{}/archive\" \
+                 hx-post=\"/admin/participants/{}/archive\" hx-target=\"closest tr\" hx-swap=\"outerHTML\">\
+                 <button class=\"btn btn-ghost btn-sm\">Archive</button></form></td></tr>",
+                dashboard::html_escape(f.code.trim()),
+                id,
+                id
+            ))
+            .into_response())
+        }
         Ok(_) => Ok((
             StatusCode::SEE_OTHER,
             [("location", "/admin/participants")],
@@ -474,6 +594,29 @@ pub async fn admin_create_participant(
         }
         Err(e) => Err(AppError::Internal(e.to_string())),
     }
+}
+
+/// Archive a participant (soft delete). htmx swap removes the row; plain
+/// posts redirect back to the list.
+pub async fn admin_archive_participant(
+    State(state): State<AppState>,
+    _auth: InstructorAuth,
+    headers: HeaderMap,
+    Path(pid): Path<i64>,
+) -> Result<Response, AppError> {
+    let n = sqlx::query("UPDATE participants SET archived_at = now() WHERE id = $1 AND archived_at IS NULL")
+        .bind(pid)
+        .execute(&state.pool)
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?
+        .rows_affected();
+    if n == 0 {
+        return Err(AppError::NotFound("unknown participant".to_string()));
+    }
+    if headers.contains_key("hx-request") {
+        return Ok(Html(String::new()).into_response());
+    }
+    Ok((StatusCode::SEE_OTHER, [("location", "/admin/participants")], "").into_response())
 }
 
 #[derive(Template)]
@@ -525,6 +668,7 @@ pub struct DeviceForm {
 pub async fn admin_create_device(
     State(state): State<AppState>,
     _auth: InstructorAuth,
+    headers: HeaderMap,
     Form(f): Form<DeviceForm>,
 ) -> Result<Response, AppError> {
     if f.hw_id.trim().is_empty() || f.token.is_empty() {
@@ -536,11 +680,23 @@ pub async fn admin_create_device(
         .execute(&state.pool)
         .await;
     match r {
-        Ok(_) => Ok(Html(format!(
-            "<p>Token for {} (shown once — copy it now): <code>{}</code></p>\
-             <p><a href=\"/admin/devices\">Back to devices</a></p>",
-            dashboard::html_escape(&f.hw_id),
+        Ok(_) if headers.contains_key("hx-request") => Ok(Html(format!(
+            "<tr><td>{}</td><td>—</td></tr>\
+             <div id=\"token-banner\" hx-swap-oob=\"true\" class=\"advisory\">\
+             Token for {} (shown once — copy it now): <code>{}</code></div>",
+            dashboard::html_escape(f.hw_id.trim()),
+            dashboard::html_escape(f.hw_id.trim()),
             dashboard::html_escape(&f.token),
+        ))
+        .into_response()),
+        Ok(_) => Ok(Html(dashboard::page_shell(
+            "Device registered",
+            &format!(
+                "<div class=\"advisory\">Token for {} (shown once — copy it now): <code>{}</code></div>\
+                 <p><a href=\"/admin/devices\">Back to devices</a></p>",
+                dashboard::html_escape(f.hw_id.trim()),
+                dashboard::html_escape(&f.token),
+            ),
         ))
         .into_response()),
         Err(e) if is_unique_violation(&e) => {
@@ -592,6 +748,7 @@ pub struct StaffForm {
 pub async fn admin_create_staff(
     State(state): State<AppState>,
     _auth: InstructorAuth,
+    headers: HeaderMap,
     Form(f): Form<StaffForm>,
 ) -> Result<Response, AppError> {
     if f.role != "instructor" && f.role != "volunteer" {
@@ -613,12 +770,18 @@ pub async fn admin_create_staff(
     .execute(&state.pool)
     .await;
     match r {
+        Ok(_) if headers.contains_key("hx-request") => Ok(Html(format!(
+            "<tr><td>{}</td><td>{}</td></tr>",
+            dashboard::html_escape(f.username.trim()),
+            dashboard::html_escape(&f.role),
+        ))
+        .into_response()),
         Ok(_) => Ok((
             StatusCode::SEE_OTHER,
             [("location", "/admin/staff")],
             "",
         )
-            .into_response()),
+        .into_response()),
         Err(e) if is_unique_violation(&e) => {
             Err(AppError::Conflict("username taken".to_string()))
         }

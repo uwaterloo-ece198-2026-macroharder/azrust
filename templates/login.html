@@ -12,6 +12,7 @@
             defer
         ></script>
         {% endif %}
+        <script src="/static/vendor/htmx.min.js"></script>
     </head>
     <body>
         <main class="max-w-sm mx-auto mt-24 p-6 rounded-xl shadow-sm bg-white">
@@ -19,7 +20,8 @@
             {% if has_error %}
             <div class="error banner" role="alert">{{ error }}</div>
             {% endif %}
-            <form method="post" action="/login" id="login-form" class="flex-col">
+            <form method="post" action="/login" id="login-form" class="flex-col"
+                  hx-post="/login" hx-target="body" hx-swap="outerHTML">
                 <label
                     >Username<input
                         class="field w-full"

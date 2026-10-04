@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width,initial-scale=1" />
+        {% include "_tw.html" %}
+        <title>{{ code }} — Azrust</title>
+    </head>
+    <body>
+        {% include "_header.html" %}
+        <main class="max-w-3xl mx-auto p-4">
+            <h1 class="font-mono">{{ code }}</h1>
+            <dl>
+                <dt>Assigned</dt>
+                <dd>{{ assignment }}</dd>
+                <dt>Why flagged</dt>
+                <dd>{{ reasons }}</dd>
+                <dt>Attention</dt>
+                <dd>{{ attention }}</dd>
+                <dt>Last seen</dt>
+                <dd>{{ last_seen }}</dd>
+            </dl>
+            <p><a href="/volunteer">Back to list</a></p>
+        </main>
+    </body>
+</html>

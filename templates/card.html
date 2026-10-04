@@ -1,7 +1,7 @@
 <div
     id="card-{{ pid }}"
     data-attention="{{ attention }}"
-    hx-swap-oob="true"
+    {% if oob %}hx-swap-oob="true"{% endif %}
     class="card {{ stale_class }}"
 >
     <div class="card-head">
@@ -16,37 +16,62 @@
     <div class="stale-note">{{ stale_note }}</div>
     <div class="ops">
         <input type="checkbox" class="bulk-pick" data-pid="{{ pid }}" title="Select for group assign" aria-label="Select {{ code }} for group assign" />
-        <a class="btn btn-ghost" href="/participants/{{ pid }}">Detail</a
-        ><button class="btn btn-ghost" hx-post="/participants/{{ pid }}/zone">Zone</button
-        ><button class="btn btn-ghost" hx-post="/participants/{{ pid }}/assign">Assign</button>
+        <a class="btn btn-ghost btn-sm" href="/participants/{{ pid }}">Detail</a
+        ><button
+            class="btn btn-ghost btn-sm"
+            type="button"
+            onclick="document.getElementById('zone-form-{{ pid }}').classList.toggle('hidden')"
+        >Zone</button
+        ><button
+            class="btn btn-ghost btn-sm"
+            type="button"
+            onclick="document.getElementById('assign-form-{{ pid }}').classList.toggle('hidden')"
+        >Assign</button>
     </div>
     <form
+        id="zone-form-{{ pid }}"
         class="zone-form hidden"
+        method="post"
+        action="/participants/{{ pid }}/zone"
         hx-post="/participants/{{ pid }}/zone"
         hx-target="#card-{{ pid }}"
         hx-swap="outerHTML"
     >
-        <input class="field" name="low_bpm" type="number" aria-label="Low BPM" placeholder="low" /><input
+        <input class="field" name="low_bpm" type="number" aria-label="Low BPM" placeholder="low" required /><input
             class="field"
             name="high_bpm"
             type="number"
             aria-label="High BPM"
             placeholder="high"
-        /><button class="btn btn-primary">Set</button>
+            required
+        /><button class="btn btn-primary btn-sm">Set</button>
     </form>
     <form
+        id="assign-form-{{ pid }}"
         class="assign-form hidden"
+        method="post"
+        action="/participants/{{ pid }}/assign"
         hx-post="/participants/{{ pid }}/assign"
         hx-target="#card-{{ pid }}"
         hx-swap="outerHTML"
     >
-        <input class="field" name="exercise" aria-label="Exercise" placeholder="exercise" /><input
+        <input class="field" name="exercise" aria-label="Exercise" placeholder="exercise" required /><input
+            class="field"
+            name="category"
+            aria-label="Category"
+            placeholder="category"
+        /><input
             class="field"
             name="target_reps"
             type="number"
             aria-label="Target reps"
             placeholder="reps"
-        /><button class="btn btn-primary">Set</button>
+        /><input
+            class="field"
+            name="target_note"
+            aria-label="Target note"
+            placeholder="note"
+        /><button class="btn btn-primary btn-sm">Set</button>
     </form>
-    <div class="cmd-status"></div>
+    <div class="cmd-status" role="status">{{ cmd_status }}</div>
 </div>

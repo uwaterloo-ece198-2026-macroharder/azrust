@@ -5,12 +5,19 @@
         <meta name="viewport" content="width=device-width,initial-scale=1" />
         {% include "_tw.html" %}
         <title>Devices — Azrust</title>
+        <script src="/static/vendor/htmx.min.js"></script>
     </head>
     <body>
         {% include "_header.html" %}
         <main class="max-w-3xl mx-auto p-4">
             <h1>Devices</h1>
-            <form method="post" action="/admin/devices">
+            <form
+                method="post"
+                action="/admin/devices"
+                hx-post="/admin/devices"
+                hx-target="#d-rows"
+                hx-swap="beforeend"
+            >
                 <input name="hw_id" class="field" placeholder="hardware ID" aria-label="Hardware ID" required /><input
                     class="field"
                     name="token"
@@ -19,6 +26,7 @@
                     required
                 /><button class="btn btn-primary">Register</button>
             </form>
+            <div id="token-banner"></div>
             <div class="tbl-wrap">
             <table class="tbl">
                 <thead>
@@ -27,7 +35,7 @@
                         <th>Linked to</th>
                     </tr>
                 </thead>
-                <tbody>
+                <tbody id="d-rows">
                     {% for d in rows %}
                     <tr>
                         <td>{{ d.hw }}</td>

@@ -28,6 +28,8 @@
                         <th>Started</th>
                         <th>Ended</th>
                         <th>Block</th>
+                        <th>Participants</th>
+                        <th>Frames</th>
                         <th></th>
                     </tr>
                 </thead>
@@ -38,6 +40,8 @@
                         <td>{{ s.started }}</td>
                         <td>{{ s.ended }}</td>
                         <td>{{ s.block }}</td>
+                        <td>{{ s.participants }}</td>
+                        <td>{{ s.frames }}</td>
                         <td><a href="/sessions/{{ s.id }}">Review</a></td>
                     </tr>
                     {% endfor %}

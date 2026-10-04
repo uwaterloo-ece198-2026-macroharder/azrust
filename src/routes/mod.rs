@@ -28,6 +28,7 @@ pub fn router(state: AppState) -> Router {
         .route("/login", get(pages::login_page))
         .route("/", get(pages::grid))
         .route("/participants/{id}", get(pages::detail))
+        .route("/participants/{id}/location", get(pages::location))
         .route("/sessions", get(pages::sessions).post(pages::start_session))
         .route("/sessions/{id}", get(pages::session_detail))
         .route("/sessions/{id}/end", post(pages::end_session))
@@ -36,6 +37,7 @@ pub fn router(state: AppState) -> Router {
             "/admin/participants",
             get(pages::admin_participants).post(pages::admin_create_participant),
         )
+        .route("/admin/participants/{id}/archive", post(pages::admin_archive_participant))
         .route(
             "/admin/devices",
             get(pages::admin_devices).post(pages::admin_create_device),

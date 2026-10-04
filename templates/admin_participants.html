@@ -5,12 +5,19 @@
         <meta name="viewport" content="width=device-width,initial-scale=1" />
         {% include "_tw.html" %}
         <title>Participants — Azrust</title>
+        <script src="/static/vendor/htmx.min.js"></script>
     </head>
     <body>
         {% include "_header.html" %}
         <main class="max-w-3xl mx-auto p-4">
             <h1>Participants</h1>
-            <form method="post" action="/admin/participants">
+            <form
+                method="post"
+                action="/admin/participants"
+                hx-post="/admin/participants"
+                hx-target="#p-rows"
+                hx-swap="beforeend"
+            >
                 <input name="code" class="field" placeholder="P-0142" aria-label="Participant code" required /><input
                     class="field"
                     name="rest_hr"
@@ -33,15 +40,27 @@
                         <th>Rest</th>
                         <th>Max</th>
                         <th>Device</th>
+                        <th></th>
                     </tr>
                 </thead>
-                <tbody>
+                <tbody id="p-rows">
                     {% for p in rows %}
                     <tr>
                         <td>{{ p.code }}</td>
                         <td>{{ p.rest }}</td>
                         <td>{{ p.max }}</td>
                         <td>{{ p.device }}</td>
+                        <td>
+                            <form
+                                method="post"
+                                action="/admin/participants/{{ p.id }}/archive"
+                                hx-post="/admin/participants/{{ p.id }}/archive"
+                                hx-target="closest tr"
+                                hx-swap="outerHTML"
+                            >
+                                <button class="btn btn-ghost btn-sm">Archive</button>
+                            </form>
+                        </td>
                     </tr>
                     {% endfor %}
                 </tbody>

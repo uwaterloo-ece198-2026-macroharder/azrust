@@ -113,6 +113,8 @@ struct CardTemplate {
     battery: String,
     stale_class: &'static str,
     stale_note: String,
+    cmd_status: String,
+    oob: bool,
 }
 
 /// Quality cutoff for the ✓ good / ! check indicator (Product §6.3; TBD).
@@ -127,7 +129,30 @@ pub fn assignment_line(exercise: &Option<String>, target_reps: Option<i64>) -> S
     }
 }
 
+/// Plain card fragment (no OOB marker) for full-grid `snapshot` innerHTML
+/// swaps and for `hx-target` form responses.
 pub fn render_card(d: &CardData) -> String {
+    render_card_with_status(d, None)
+}
+
+/// OOB card fragment for SSE `card` events, swapped `hx-swap="none"`
+/// so only the out-of-band patch applies and the grid is never cleared.
+pub fn render_card_oob(d: &CardData) -> String {
+    render_card_oob_with_status(d, None)
+}
+
+/// Render a card fragment; `cmd_status` feeds the inline command-feedback
+/// line (e.g. "command sent", "queued for next connect").
+pub fn render_card_with_status(d: &CardData, cmd_status: Option<&str>) -> String {
+    render_inner(d, cmd_status, false)
+}
+
+/// OOB variant of [`render_card_with_status`] for SSE `card` events.
+pub fn render_card_oob_with_status(d: &CardData, cmd_status: Option<&str>) -> String {
+    render_inner(d, cmd_status, true)
+}
+
+fn render_inner(d: &CardData, cmd_status: Option<&str>, oob: bool) -> String {
     let (zone_class, zone_icon, zone_label) = match d.zone.as_deref() {
         Some("below") => ("zone-below", "▼", "below zone".to_string()),
         Some("in") => ("zone-in", "●", "in zone".to_string()),
@@ -187,6 +212,8 @@ pub fn render_card(d: &CardData) -> String {
         battery,
         stale_class,
         stale_note,
+        cmd_status: cmd_status.unwrap_or_default().to_string(),
+        oob,
     }
     .render()
     .unwrap_or_else(|_| format!("<div id=\"card-{}\">{}</div>", d.pid, d.code))

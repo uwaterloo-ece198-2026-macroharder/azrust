@@ -1,0 +1,55 @@
+<section id="detail-panel" class="card">
+    <h2 class="mt-0">Current assignment</h2>
+    <p>{{ assignment }}</p>
+    <h2>Target zone</h2>
+    <p>{{ zone }}</p>
+    <form
+        method="post"
+        action="/participants/{{ pid }}/zone"
+        hx-post="/participants/{{ pid }}/zone"
+        hx-target="#detail-panel"
+        hx-swap="outerHTML"
+    >
+        <input
+            class="field"
+            name="low_bpm"
+            type="number"
+            placeholder="low"
+            aria-label="Low BPM"
+            required
+        /><input
+            class="field"
+            name="high_bpm"
+            type="number"
+            placeholder="high"
+            aria-label="High BPM"
+            required
+        /><button class="btn btn-primary">Set zone</button>
+    </form>
+    <form
+        method="post"
+        action="/participants/{{ pid }}/assign"
+        hx-post="/participants/{{ pid }}/assign"
+        hx-target="#detail-panel"
+        hx-swap="outerHTML"
+    >
+        <input class="field" name="exercise" placeholder="exercise" aria-label="Exercise" required /><input
+            class="field"
+            name="category"
+            placeholder="category"
+            aria-label="Category"
+        /><input
+            class="field"
+            name="target_reps"
+            type="number"
+            placeholder="reps"
+            aria-label="Target reps"
+        /><input
+            class="field"
+            name="target_note"
+            placeholder="note"
+            aria-label="Target note"
+        /><button class="btn btn-primary">Assign</button>
+    </form>
+    <div class="cmd-status" role="status">{{ cmd_status }}</div>
+</section>
