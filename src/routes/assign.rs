@@ -247,6 +247,7 @@ pub async fn assign(
         None
     };
     let status = cmd_status(dev, outcome, &state.registry);
+    tracing::info!(pid, exercise = %b.exercise.trim(), by = %_auth.0.username, "assigned");
     Ok((
         StatusCode::OK,
         Html(response_target(&state, pid, &code, &headers, status).await),
@@ -308,6 +309,7 @@ pub async fn zone(
         None
     };
     let status = cmd_status(dev, outcome, &state.registry);
+    tracing::info!(pid, low = b.low_bpm, high = b.high_bpm, by = %_auth.0.username, "zone set");
     Ok((
         StatusCode::OK,
         Html(response_target(&state, pid, &code, &headers, status).await),
@@ -451,6 +453,7 @@ pub async fn bulk(
             queued,
             stored
         ));
+        tracing::info!(sid, n = b.participant_ids.len(), delivered, queued, stored, exercise = %b.exercise.trim(), by = %_auth.0.username, "bulk assigned");
         return Ok((StatusCode::OK, Html(out)).into_response());
     }
     Ok((

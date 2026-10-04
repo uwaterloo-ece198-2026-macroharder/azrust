@@ -148,6 +148,25 @@ fn login_error(message: &str, status: StatusCode, turnstile_enabled: bool) -> Re
     (status, axum::response::Html(html)).into_response()
 }
 
+/// Browser login failure with a status htmx will actually swap: htmx only
+/// swaps 2xx bodies into the page and fires `htmx:responseError` (leaving the
+/// old page untouched, error only in the devtools console) for 4xx/5xx — so
+/// htmx requests get 200 carrying the banner, while plain POSTs keep the real
+/// status for non-JS clients and tests.
+fn login_failure(
+    headers: &HeaderMap,
+    message: &str,
+    status: StatusCode,
+    turnstile_enabled: bool,
+) -> Response {
+    let status = if headers.contains_key("hx-request") {
+        StatusCode::OK
+    } else {
+        status
+    };
+    login_error(message, status, turnstile_enabled)
+}
+
 /// Redirect target: htmx requests get `HX-Redirect` so the browser does a
 /// full navigation; plain posts get a classic 303.
 fn login_redirect(headers: &HeaderMap, dest: &str, cookie: &str) -> Result<Response, AppError> {
@@ -175,21 +194,30 @@ fn login_redirect(headers: &HeaderMap, dest: &str, cookie: &str) -> Result<Respo
 }
 
 /// Staff browser login (instructor/volunteer only; participants use the app).
+/// Every rejection is logged with a stage (`rate_limited`, `turnstile`,
+/// `unknown_user`, `wrong_role`, `bad_password`) so `RUST_LOG=info` server
+/// logs show exactly which step failed. Tokens and passwords are never logged.
 pub async fn login(
     State(state): State<AppState>,
     headers: HeaderMap,
     Form(f): Form<LoginForm>,
 ) -> Result<Response, AppError> {
+    let username = f.username.clone();
+    let has_ip = headers.contains_key("x-forwarded-for");
     if !state.limiter.check(auth_limit_key(&f.username, &headers)) {
-        return Ok(login_error(
+        tracing::warn!(username = %username, has_ip, "login rejected: rate_limited");
+        return Ok(login_failure(
+            &headers,
             "Too many attempts — wait a moment",
             StatusCode::TOO_MANY_REQUESTS,
             state.turnstile.is_enabled(),
         ));
     }
-    if let Err(_) = check_turnstile(&state, form_token(f.turnstile_token.as_deref(), f.cf_turnstile_response.as_deref()), LOGIN_ACTION, &headers).await {
-        return Ok(login_error(
-            "Turnstile verification failed",
+    if let Err(e) = check_turnstile(&state, form_token(f.turnstile_token.as_deref(), f.cf_turnstile_response.as_deref()), LOGIN_ACTION, &headers).await {
+        tracing::warn!(username = %username, has_ip, turnstile_enabled = state.turnstile.is_enabled(), detail = e.message(), "login rejected: turnstile");
+        return Ok(login_failure(
+            &headers,
+            "Turnstile verification failed — please try again (each challenge works once)",
             StatusCode::BAD_REQUEST,
             state.turnstile.is_enabled(),
         ));
@@ -200,16 +228,23 @@ pub async fn login(
     .bind(&f.username)
     .fetch_optional(&state.pool)
     .await
-    .map_err(|e| AppError::Internal(e.to_string()))?;
+    .map_err(|e| {
+        tracing::error!(username = %username, error = %e.to_string(), "login db lookup failed");
+        AppError::Internal(e.to_string())
+    })?;
     let Some((user_id, role, hash)) = row else {
-        return Ok(login_error(
+        tracing::warn!(username = %username, "login rejected: unknown_user");
+        return Ok(login_failure(
+            &headers,
             "Invalid username or password",
             StatusCode::UNAUTHORIZED,
             state.turnstile.is_enabled(),
         ));
     };
     if role != "instructor" && role != "volunteer" {
-        return Ok(login_error(
+        tracing::warn!(username = %username, role = %role, "login rejected: wrong_role (browser login is staff-only)");
+        return Ok(login_failure(
+            &headers,
             "Invalid username or password",
             StatusCode::UNAUTHORIZED,
             state.turnstile.is_enabled(),
@@ -219,9 +254,14 @@ pub async fn login(
     let pw = f.password.clone();
     let ok = tokio::task::spawn_blocking(move || password::verify(&hash, &pw))
         .await
-        .map_err(|e| AppError::Internal(e.to_string()))?;
+        .map_err(|e| {
+            tracing::error!(username = %username, error = %e.to_string(), "login password check join failed");
+            AppError::Internal(e.to_string())
+        })?;
     if !ok {
-        return Ok(login_error(
+        tracing::warn!(username = %username, role = %role, "login rejected: bad_password");
+        return Ok(login_failure(
+            &headers,
             "Invalid username or password",
             StatusCode::UNAUTHORIZED,
             state.turnstile.is_enabled(),
@@ -230,8 +270,12 @@ pub async fn login(
     let (plain, hash) = tokens::generate();
     tokens::create(&state.pool, user_id, tokens::TokenKind::Web, &hash)
         .await
-        .map_err(|e| AppError::Internal(e.to_string()))?;
+        .map_err(|e| {
+            tracing::error!(username = %username, error = %e.to_string(), "login session create failed");
+            AppError::Internal(e.to_string())
+        })?;
     let dest = if role == "volunteer" { "/volunteer" } else { "/" };
+    tracing::info!(username = %username, role = %role, dest, secure = cookie_secure(&headers), "login ok");
     login_redirect(&headers, dest, &set_session_cookie(&plain, WEB_MAX_AGE, cookie_secure(&headers)))
 }
 
@@ -263,11 +307,15 @@ pub async fn register(
     Json(b): Json<AuthBody>,
 ) -> Result<Response, AppError> {
     if !state.limiter.check(auth_limit_key(&b.username, &headers)) {
+        tracing::warn!(username = %b.username, "register rejected: rate_limited");
         return Err(AppError::RateLimited(
             "too many attempts — wait a moment".to_string(),
         ));
     }
-    check_turnstile(&state, form_token(b.turnstile_token.as_deref(), b.cf_turnstile_response.as_deref()), REGISTER_ACTION, &headers).await?;
+    if let Err(e) = check_turnstile(&state, form_token(b.turnstile_token.as_deref(), b.cf_turnstile_response.as_deref()), REGISTER_ACTION, &headers).await {
+        tracing::warn!(username = %b.username, detail = e.message(), "register rejected: turnstile");
+        return Err(e);
+    }
     if b.username.trim().is_empty() || b.password.is_empty() {
         return Err(AppError::BadRequest("username and password required".to_string()));
     }
@@ -287,6 +335,7 @@ pub async fn register(
     {
         Ok(id) => id,
         Err(e) if is_unique_violation(&e) => {
+            tracing::warn!(username = %b.username, "register rejected: username_taken");
             return Err(AppError::Conflict("username taken".to_string()));
         }
         Err(e) => return Err(AppError::Internal(e.to_string())),
@@ -334,6 +383,7 @@ pub async fn register(
     .await
     .map_err(|e| AppError::Internal(e.to_string()))?;
     tx.commit().await.map_err(|e| AppError::Internal(e.to_string()))?;
+    tracing::info!(username = %b.username, "register ok");
     Ok((StatusCode::CREATED, Json(serde_json::json!({"token": plain, "expires_at": exp}))).into_response())
 }
 
@@ -344,11 +394,15 @@ pub async fn app_login(
     Json(b): Json<AuthBody>,
 ) -> Result<Response, AppError> {
     if !state.limiter.check(auth_limit_key(&b.username, &headers)) {
+        tracing::warn!(username = %b.username, "app_login rejected: rate_limited");
         return Err(AppError::RateLimited(
             "too many attempts — wait a moment".to_string(),
         ));
     }
-    check_turnstile(&state, form_token(b.turnstile_token.as_deref(), b.cf_turnstile_response.as_deref()), APP_LOGIN_ACTION, &headers).await?;
+    if let Err(e) = check_turnstile(&state, form_token(b.turnstile_token.as_deref(), b.cf_turnstile_response.as_deref()), APP_LOGIN_ACTION, &headers).await {
+        tracing::warn!(username = %b.username, detail = e.message(), "app_login rejected: turnstile");
+        return Err(e);
+    }
     let row: Option<(i64, String)> =
         sqlx::query_as("SELECT id, password_hash FROM users WHERE username = $1")
             .bind(&b.username)
@@ -356,6 +410,7 @@ pub async fn app_login(
             .await
             .map_err(|e| AppError::Internal(e.to_string()))?;
     let Some((user_id, hash)) = row else {
+        tracing::warn!(username = %b.username, "app_login rejected: unknown_user");
         return Err(AppError::Unauthorized("invalid credentials".to_string()));
     };
     let pw = b.password.clone();
@@ -363,12 +418,14 @@ pub async fn app_login(
         .await
         .map_err(|e| AppError::Internal(e.to_string()))?;
     if !ok {
+        tracing::warn!(username = %b.username, "app_login rejected: bad_password");
         return Err(AppError::Unauthorized("invalid credentials".to_string()));
     }
     let (plain, token_hash) = tokens::generate();
     let exp = tokens::create(&state.pool, user_id, tokens::TokenKind::App, &token_hash)
         .await
         .map_err(|e| AppError::Internal(e.to_string()))?;
+    tracing::info!(username = %b.username, "app_login ok");
     Ok((StatusCode::OK, Json(serde_json::json!({"token": plain, "expires_at": exp}))).into_response())
 }
 

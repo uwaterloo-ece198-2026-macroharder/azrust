@@ -398,6 +398,7 @@ pub async fn start_session(
 ) -> Result<Response, AppError> {
     if let Some(b) = &f.block {
         if !BLOCKS.contains(&b.as_str()) {
+            tracing::warn!(block = %b, by = %_auth.0.username, "start_session rejected: bad_block");
             return Err(AppError::BadRequest("bad block".to_string()));
         }
     }
@@ -411,8 +412,12 @@ pub async fn start_session(
     .execute(&state.pool)
     .await;
     match r {
-        Ok(_) => Ok((StatusCode::SEE_OTHER, [("location", "/sessions")], "").into_response()),
+        Ok(_) => {
+            tracing::info!(by = %_auth.0.username, block = ?f.block, "session started");
+            Ok((StatusCode::SEE_OTHER, [("location", "/sessions")], "").into_response())
+        }
         Err(e) if is_unique_violation(&e) => {
+            tracing::warn!(by = %_auth.0.username, "start_session rejected: already_open");
             Err(AppError::Conflict("a session is already open".to_string()))
         }
         Err(e) => Err(AppError::Internal(e.to_string())),
@@ -435,7 +440,10 @@ pub async fn end_session(
     .map_err(|e| AppError::Internal(e.to_string()))?
     .flatten();
     match r {
-        Some(true) => Ok((StatusCode::SEE_OTHER, [("location", "/sessions")], "").into_response()),
+        Some(true) => {
+            tracing::info!(sid, by = %_auth.0.username, "session ended");
+            Ok((StatusCode::SEE_OTHER, [("location", "/sessions")], "").into_response())
+        }
         _ => {
             let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sessions WHERE id = $1)")
                 .bind(sid)
@@ -443,8 +451,10 @@ pub async fn end_session(
                 .await
                 .map_err(|e| AppError::Internal(e.to_string()))?;
             if exists {
+                tracing::warn!(sid, by = %_auth.0.username, "end_session rejected: already_ended");
                 Err(AppError::Conflict("session already ended".to_string()))
             } else {
+                tracing::warn!(sid, by = %_auth.0.username, "end_session rejected: unknown_session");
                 Err(AppError::NotFound("unknown session".to_string()))
             }
         }
@@ -468,6 +478,7 @@ pub async fn set_block(
     Form(f): Form<BlockForm>,
 ) -> Result<Response, AppError> {
     if !BLOCKS.contains(&f.block.as_str()) {
+        tracing::warn!(sid, block = %f.block, by = %_auth.0.username, "set_block rejected: bad_block");
         return Err(AppError::BadRequest("bad block".to_string()));
     }
     let n = sqlx::query("UPDATE sessions SET block = $1 WHERE id = $2 AND ended_at IS NULL")
@@ -478,6 +489,7 @@ pub async fn set_block(
         .map_err(|e| AppError::Internal(e.to_string()))?
         .rows_affected();
     if n == 0 {
+        tracing::warn!(sid, by = %_auth.0.username, "set_block rejected: no_open_session");
         return Err(AppError::NotFound("no open session".to_string()));
     }
     if headers.contains_key("hx-request") {
@@ -494,13 +506,15 @@ pub async fn set_block(
             sid,
             started: started_at.format("%Y-%m-%d %H:%M").to_string(),
             started_iso: started_at.to_rfc3339(),
-            block: f.block,
+            block: f.block.clone(),
             live_count: state.live.snapshot().len(),
         }
         .render()
         .map_err(|e| AppError::Internal(e.to_string()))?;
+        tracing::info!(sid, block = %f.block, by = %_auth.0.username, "block set");
         return Ok(Html(html).into_response());
     }
+    tracing::info!(sid, block = %f.block, by = %_auth.0.username, "block set");
     Ok((StatusCode::SEE_OTHER, [("location", "/")], "").into_response())
 }
 
@@ -590,6 +604,7 @@ pub async fn admin_create_participant(
     .await;
     match r {
         Ok(id) if headers.contains_key("hx-request") => {
+            tracing::info!(code = %f.code.trim(), id, by = %_auth.0.username, "participant created");
             Ok(Html(format!(
                 "<tr><td>{}</td><td>{}</td><td>{}</td><td>—</td>\
                  <td><form method=\"post\" action=\"/admin/participants/{}/archive\" \
@@ -603,13 +618,17 @@ pub async fn admin_create_participant(
             ))
             .into_response())
         }
-        Ok(_) => Ok((
+        Ok(_) => {
+            tracing::info!(code = %f.code.trim(), by = %_auth.0.username, "participant created");
+            Ok((
             StatusCode::SEE_OTHER,
             [("location", "/admin/participants")],
             "",
         )
-            .into_response()),
+            .into_response())
+        }
         Err(e) if is_unique_violation(&e) => {
+            tracing::warn!(code = %f.code.trim(), by = %_auth.0.username, "admin_create_participant rejected: code_taken");
             Err(AppError::Conflict("code taken".to_string()))
         }
         Err(e) => Err(AppError::Internal(e.to_string())),
@@ -631,8 +650,10 @@ pub async fn admin_archive_participant(
         .map_err(|e| AppError::Internal(e.to_string()))?
         .rows_affected();
     if n == 0 {
+        tracing::warn!(pid, by = %_auth.0.username, "archive rejected: unknown_participant");
         return Err(AppError::NotFound("unknown participant".to_string()));
     }
+    tracing::info!(pid, by = %_auth.0.username, "participant archived");
     if headers.contains_key("hx-request") {
         return Ok(Html(String::new()).into_response());
     }
@@ -700,8 +721,10 @@ pub async fn admin_create_device(
         .execute(&state.pool)
         .await;
     match r {
-        Ok(_) if headers.contains_key("hx-request") => Ok(Html(format!(
-            "<tr><td>{}</td><td>—</td></tr>\
+        Ok(_) if headers.contains_key("hx-request") => {
+            tracing::info!(hw_id = %f.hw_id.trim(), by = %_auth.0.username, "device registered");
+            Ok(Html(format!(
+                "<tr><td>{}</td><td>—</td></tr>\
              <div id=\"token-banner\" hx-swap-oob=\"true\" class=\"advisory\">\
              Token for {} (shown once — copy it now): <code>{}</code>\
              <button type=\"button\" class=\"btn btn-ghost btn-sm\" onclick=\"document.getElementById('token-banner').remove()\" aria-label=\"Dismiss\">Dismiss</button></div>",
@@ -709,9 +732,12 @@ pub async fn admin_create_device(
             dashboard::html_escape(f.hw_id.trim()),
             dashboard::html_escape(&f.token),
         ))
-        .into_response()),
-        Ok(_) => Ok(Html(dashboard::page_shell(
-            "Device registered",
+        .into_response())
+        }
+        Ok(_) => {
+            tracing::info!(hw_id = %f.hw_id.trim(), by = %_auth.0.username, "device registered");
+            Ok(Html(dashboard::page_shell(
+                "Device registered",
             &format!(
                 "<div class=\"advisory\">Token for {} (shown once — copy it now): <code>{}</code></div>\
                  <p><a href=\"/admin/devices\">Back to devices</a></p>",
@@ -719,8 +745,10 @@ pub async fn admin_create_device(
                 dashboard::html_escape(&f.token),
             ),
         ))
-        .into_response()),
+        .into_response())
+        }
         Err(e) if is_unique_violation(&e) => {
+            tracing::warn!(hw_id = %f.hw_id.trim(), by = %_auth.0.username, "admin_create_device rejected: already_registered");
             Err(AppError::Conflict("device already registered".to_string()))
         }
         Err(e) => Err(AppError::Internal(e.to_string())),
@@ -773,6 +801,7 @@ pub async fn admin_create_staff(
     Form(f): Form<StaffForm>,
 ) -> Result<Response, AppError> {
     if f.role != "instructor" && f.role != "volunteer" {
+        tracing::warn!(username = %f.username.trim(), role = %f.role, by = %_auth.0.username, "admin_create_staff rejected: bad_role");
         return Err(AppError::BadRequest("role must be instructor|volunteer".to_string()));
     }
     if f.username.trim().is_empty() || f.password.is_empty() {
@@ -791,19 +820,26 @@ pub async fn admin_create_staff(
     .execute(&state.pool)
     .await;
     match r {
-        Ok(_) if headers.contains_key("hx-request") => Ok(Html(format!(
-            "<tr><td>{}</td><td>{}</td></tr>",
+        Ok(_) if headers.contains_key("hx-request") => {
+            tracing::info!(username = %f.username.trim(), role = %f.role, by = %_auth.0.username, "staff created");
+            Ok(Html(format!(
+                "<tr><td>{}</td><td>{}</td></tr>",
             dashboard::html_escape(f.username.trim()),
             dashboard::html_escape(&f.role),
         ))
-        .into_response()),
-        Ok(_) => Ok((
+        .into_response())
+        }
+        Ok(_) => {
+            tracing::info!(username = %f.username.trim(), role = %f.role, by = %_auth.0.username, "staff created");
+            Ok((
             StatusCode::SEE_OTHER,
             [("location", "/admin/staff")],
             "",
         )
-        .into_response()),
+        .into_response())
+        }
         Err(e) if is_unique_violation(&e) => {
+            tracing::warn!(username = %f.username.trim(), by = %_auth.0.username, "admin_create_staff rejected: username_taken");
             Err(AppError::Conflict("username taken".to_string()))
         }
         Err(e) => Err(AppError::Internal(e.to_string())),

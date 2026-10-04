@@ -322,6 +322,31 @@ async fn staff_login_rejects_bad_password_and_participants() {
 }
 
 #[tokio::test]
+async fn staff_login_htmx_failure_swaps_banner_with_200() {
+    // htmx only swaps 2xx bodies: a failed htmx login must come back 200
+    // carrying the re-rendered page + error banner, or the user sees
+    // nothing change (error only in the devtools console).
+    let (app, pool) = app(Verifier::disabled()).await;
+    staff(&pool, "coach-htmx", "instructor").await;
+    let bad = "username=coach-htmx&password=nope&turnstile_token=x"
+        .as_bytes()
+        .to_vec();
+    let (s, _, b) = req(
+        app,
+        "POST",
+        "/login",
+        vec![
+            ("content-type", "application/x-www-form-urlencoded".into()),
+            ("hx-request", "true".into()),
+        ],
+        bad,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(String::from_utf8_lossy(&b).contains("Invalid username or password"));
+}
+
+#[tokio::test]
 async fn staff_logout_revokes_session() {
     let (app, pool) = app(Verifier::disabled()).await;
     staff(&pool, "coach-03", "instructor").await;

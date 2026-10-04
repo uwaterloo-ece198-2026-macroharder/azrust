@@ -58,11 +58,18 @@ impl FromRequestParts<AppState> for StaffAuth {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
+        let path = parts.uri.path().to_string();
         let token = session_cookie(&parts.headers)
-            .ok_or_else(|| AppError::Unauthorized("staff login required".to_string()))?;
+            .ok_or_else(|| {
+                tracing::warn!(path = %path, "auth rejected: no_session");
+                AppError::Unauthorized("staff login required".to_string())
+            })?;
         let found = tokens::lookup(&state.pool, &crate::routes::sha256_hex(&token))
             .await
-            .map_err(|e| AppError::Internal(e.to_string()))?;
+            .map_err(|e| {
+                tracing::error!(path = %path, error = %e.to_string(), "auth session lookup failed");
+                AppError::Internal(e.to_string())
+            })?;
         match found {
             Some(a)
                 if a.kind == "web"
@@ -74,7 +81,14 @@ impl FromRequestParts<AppState> for StaffAuth {
                     role: a.role,
                 })
             }
-            _ => Err(AppError::Unauthorized("staff login required".to_string())),
+            Some(a) => {
+                tracing::warn!(path = %path, role = %a.role, kind = %a.kind, "auth rejected: wrong_role");
+                Err(AppError::Unauthorized("staff login required".to_string()))
+            }
+            _ => {
+                tracing::warn!(path = %path, "auth rejected: unknown_session");
+                Err(AppError::Unauthorized("staff login required".to_string()))
+            }
         }
     }
 }
@@ -88,6 +102,7 @@ impl FromRequestParts<AppState> for InstructorAuth {
     ) -> Result<Self, Self::Rejection> {
         let staff = StaffAuth::from_request_parts(parts, state).await?;
         if staff.role != "instructor" {
+            tracing::warn!(path = %parts.uri.path(), role = %staff.role, "auth rejected: instructors_only");
             return Err(AppError::Forbidden("instructors only".to_string()));
         }
         Ok(Self(staff))
@@ -101,18 +116,30 @@ impl FromRequestParts<AppState> for AppAuth {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        let token = crate::routes::bearer_token(&parts.headers)
-            .ok_or_else(|| AppError::Unauthorized("missing token".to_string()))?;
+        let token = crate::routes::bearer_token(&parts.headers).ok_or_else(|| {
+            tracing::warn!(path = %parts.uri.path(), "auth rejected: no_bearer");
+            AppError::Unauthorized("missing token".to_string())
+        })?;
         let found = tokens::lookup(&state.pool, &crate::routes::sha256_hex(token))
             .await
-            .map_err(|e| AppError::Internal(e.to_string()))?;
+            .map_err(|e| {
+                tracing::error!(path = %parts.uri.path(), error = %e.to_string(), "auth token lookup failed");
+                AppError::Internal(e.to_string())
+            })?;
         match found {
             Some(a) if a.kind == "app" && a.role == "participant" => Ok(Self {
                 user_id: a.user_id,
                 username: a.username,
                 role: a.role,
             }),
-            _ => Err(AppError::Unauthorized("unknown token".to_string())),
+            Some(a) => {
+                tracing::warn!(path = %parts.uri.path(), role = %a.role, kind = %a.kind, "auth rejected: wrong_token_kind");
+                Err(AppError::Unauthorized("unknown token".to_string()))
+            }
+            _ => {
+                tracing::warn!(path = %parts.uri.path(), "auth rejected: unknown_token");
+                Err(AppError::Unauthorized("unknown token".to_string()))
+            }
         }
     }
 }

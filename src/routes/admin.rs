@@ -36,9 +36,11 @@ pub async fn links(
             .await
             .map_err(|e| AppError::Internal(e.to_string()))?;
     let Some((device_id, stored)) = dev else {
+        tracing::warn!(by = %_auth.0.username, hw_id = %b.hw_id.trim(), "admin_links rejected: unknown_device");
         return Err(AppError::NotFound("unknown device".to_string()));
     };
     if stored != sha256_hex(&b.device_token) {
+        tracing::warn!(by = %_auth.0.username, device_id, "admin_links rejected: bad_device_token");
         return Err(AppError::Unauthorized("bad device token".to_string()));
     }
     let exists: bool =
@@ -48,6 +50,7 @@ pub async fn links(
             .await
             .map_err(|e| AppError::Internal(e.to_string()))?;
     if !exists {
+        tracing::warn!(by = %_auth.0.username, participant_id = b.participant_id, "admin_links rejected: unknown_participant");
         return Err(AppError::NotFound("unknown participant".to_string()));
     }
     let row = sqlx::query(
@@ -68,6 +71,7 @@ pub async fn links(
     let linked_at: chrono::DateTime<chrono::Utc> = row
         .try_get("linked_at")
         .map_err(|e| AppError::Internal(e.to_string()))?;
+    tracing::info!(by = %_auth.0.username, device_id, participant_id = b.participant_id, "admin linked device");
     Ok((
         StatusCode::CREATED,
         Json(serde_json::json!({
@@ -93,13 +97,17 @@ pub async fn unlink(
     .bind(b.device_id)
     .fetch_one(&state.pool)
     .await
-    .map_err(|_| AppError::NotFound("no active link".to_string()))?;
+    .map_err(|_| {
+        tracing::warn!(by = %_auth.0.username, device_id = b.device_id, "admin_unlink rejected: no_active_link");
+        AppError::NotFound("no active link".to_string())
+    })?;
     let participant_id: i64 = row
         .try_get("participant_id")
         .map_err(|e| AppError::Internal(e.to_string()))?;
     let unlinked_at: chrono::DateTime<chrono::Utc> = row
         .try_get("unlinked_at")
         .map_err(|e| AppError::Internal(e.to_string()))?;
+    tracing::info!(by = %_auth.0.username, device_id = b.device_id, participant_id, "admin unlinked device");
     Ok(Json(serde_json::json!({
         "device_id": b.device_id,
         "participant_id": participant_id,

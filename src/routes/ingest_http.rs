@@ -21,13 +21,16 @@ pub async fn ingest(
     body: Bytes,
 ) -> Result<Json<serde_json::Value>, AppError> {
     if body.len() > MAX_BODY_BYTES {
+        tracing::warn!(bytes = body.len(), "ingest rejected: too_large");
         return Err(AppError::TooLarge(format!(
             "body {} bytes exceeds 64KB limit",
             body.len()
         )));
     }
-    let token = bearer_token(&headers)
-        .ok_or_else(|| AppError::Unauthorized("missing or invalid authorization".to_string()))?;
+    let token = bearer_token(&headers).ok_or_else(|| {
+        tracing::warn!("ingest rejected: no_bearer");
+        AppError::Unauthorized("missing or invalid authorization".to_string())
+    })?;
     let device_id: Option<i64> = sqlx::query_scalar("SELECT id FROM devices WHERE token_hash=$1")
         .bind(sha256_hex(token))
         .fetch_optional(&state.pool)
@@ -36,27 +39,39 @@ pub async fn ingest(
         .flatten()
         .map(|id: i64| id);
     let device_id =
-        device_id.ok_or_else(|| AppError::Unauthorized("unknown device token".to_string()))?;
+        device_id.ok_or_else(|| {
+            tracing::warn!("ingest rejected: unknown_device_token");
+            AppError::Unauthorized("unknown device token".to_string())
+        })?;
     if !state.limiter.check(device_id) {
+        tracing::warn!(device_id, "ingest rejected: rate_limited");
         return Err(AppError::RateLimited("too many requests".to_string()));
     }
 
     let msg: DeviceMessage =
-        serde_json::from_slice(&body).map_err(|e| AppError::BadRequest(e.to_string()))?;
+        serde_json::from_slice(&body).map_err(|e| {
+            tracing::warn!(device_id, error = %e.to_string(), "ingest rejected: bad_json");
+            AppError::BadRequest(e.to_string())
+        })?;
     let (boot_id, frames) = match msg {
         DeviceMessage::Frames { boot_id, frames } => (boot_id, frames),
         _ => {
+            tracing::warn!(device_id, "ingest rejected: not_frames");
             return Err(AppError::BadRequest(
                 "expected a frames message".to_string(),
             ));
         }
     };
     if frames.is_empty() {
+        tracing::warn!(device_id, "ingest rejected: no_frames");
         return Err(AppError::BadRequest("no frames".to_string()));
     }
     let packet = FramesPacket { boot_id, frames };
     let now = now_ms();
-    validate(&packet, now).map_err(AppError::from_validation)?;
+    validate(&packet, now).map_err(|reason| {
+        tracing::warn!(device_id, reason = %reason, "ingest rejected: invalid_frame");
+        AppError::from_validation(reason)
+    })?;
 
     let participant_id: Option<i64> = sqlx::query_scalar(
         "SELECT participant_id FROM device_links WHERE device_id=$1 AND unlinked_at IS NULL",

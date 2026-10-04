@@ -105,9 +105,11 @@ pub async fn link(
             .await
             .map_err(|e| AppError::Internal(e.to_string()))?;
     let Some((device_id, stored)) = dev else {
+        tracing::warn!(username = %auth.username, hw_id = %b.hw_id.trim(), "link rejected: unknown_device");
         return Err(AppError::NotFound("unknown device".to_string()));
     };
     if stored != sha256_hex(&b.device_token) {
+        tracing::warn!(username = %auth.username, device_id, "link rejected: bad_device_token");
         return Err(AppError::Unauthorized("bad device token".to_string()));
     }
     let Some(pid) = participant_id(&state.pool, auth.user_id).await? else {
@@ -130,6 +132,7 @@ pub async fn link(
     })?;
     let linked_at: chrono::DateTime<chrono::Utc> =
         row.try_get("linked_at").map_err(|e| AppError::Internal(e.to_string()))?;
+    tracing::info!(username = %auth.username, device_id, pid, "device linked");
     Ok((
         StatusCode::CREATED,
         Json(serde_json::json!({
@@ -147,6 +150,7 @@ pub async fn unlink(
     auth: AppAuth,
 ) -> Result<Response, AppError> {
     let Some(pid) = participant_id(&state.pool, auth.user_id).await? else {
+        tracing::warn!(username = %auth.username, "unlink rejected: no_active_link");
         return Err(AppError::NotFound("no active link".to_string()));
     };
     let row = sqlx::query(
@@ -164,6 +168,7 @@ pub async fn unlink(
     let unlinked_at: chrono::DateTime<chrono::Utc> = row
         .try_get("unlinked_at")
         .map_err(|e| AppError::Internal(e.to_string()))?;
+    tracing::info!(username = %auth.username, device_id, pid, "device unlinked");
     Ok(Json(serde_json::json!({
         "device_id": device_id,
         "participant_id": pid,
@@ -192,6 +197,7 @@ pub async fn delete_account(
         .execute(&state.pool)
         .await
         .map_err(|e| AppError::Internal(e.to_string()))?;
+    tracing::info!(username = %auth.username, user_id = auth.user_id, "account deleted");
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 

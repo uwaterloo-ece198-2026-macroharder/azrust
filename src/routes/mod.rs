@@ -16,6 +16,7 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use sha2::{Digest, Sha256};
 use tower_http::services::ServeDir;
+use tower_http::trace::{DefaultMakeSpan, DefaultOnRequest, DefaultOnResponse, TraceLayer};
 
 pub fn router(state: AppState) -> Router {
     Router::new()
@@ -71,6 +72,19 @@ pub fn router(state: AppState) -> Router {
         .route("/api/account", delete(participant::delete_account))
         .route("/admin/links", post(admin::links))
         .route("/admin/links/unlink", post(admin::unlink))
+        // Request/response log for every endpoint (method, uri, status,
+        // latency). Handler-level warn/error logs add the *reason*; rejections
+        // inside handlers keep their specific messages.
+        .layer(
+            TraceLayer::new_for_http()
+                .make_span_with(DefaultMakeSpan::new().level(tracing::Level::INFO))
+                .on_request(DefaultOnRequest::new().level(tracing::Level::INFO))
+                .on_response(
+                    DefaultOnResponse::new()
+                        .level(tracing::Level::INFO)
+                        .latency_unit(tower_http::LatencyUnit::Millis),
+                ),
+        )
         .with_state(state)
 }
 
