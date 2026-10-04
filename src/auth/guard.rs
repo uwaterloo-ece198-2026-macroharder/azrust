@@ -1,7 +1,8 @@
 use axum::extract::FromRequestParts;
-use axum::http::header::COOKIE;
+use axum::http::header::{COOKIE, LOCATION};
 use axum::http::request::Parts;
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
 
 use crate::auth::tokens;
 use crate::error::AppError;
@@ -14,7 +15,7 @@ pub struct StaffAuth {
     pub role: String,
 }
 
-/// Participant (or staff) API caller, via `Authorization: Bearer`.
+/// Participant API caller, via `Authorization: Bearer` (kind=`app`).
 pub struct AppAuth {
     pub user_id: i64,
     pub username: String,
@@ -24,6 +25,31 @@ pub struct AppAuth {
 /// Instructor-only endpoints (dashboard, commands, exports).
 /// Volunteers get 403 here; they have their own read-only routes.
 pub struct InstructorAuth(pub StaffAuth);
+
+/// Instructor auth for full-page browser routes (e.g. `GET /`).
+/// Unauthenticated visits get a 303 to `/login` instead of a JSON 401 so
+/// the browser lands on the login form; wrong-role still 403s as JSON.
+pub struct InstructorPageAuth(pub StaffAuth);
+
+impl FromRequestParts<AppState> for InstructorPageAuth {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        match InstructorAuth::from_request_parts(parts, state).await {
+            Ok(auth) => Ok(Self(auth.0)),
+            Err(AppError::Unauthorized(_)) => Err((
+                StatusCode::SEE_OTHER,
+                [(LOCATION, "/login")],
+                "",
+            )
+                .into_response()),
+            Err(e) => Err(e.into_response()),
+        }
+    }
+}
 
 impl FromRequestParts<AppState> for StaffAuth {
     type Rejection = AppError;
@@ -38,11 +64,16 @@ impl FromRequestParts<AppState> for StaffAuth {
             .await
             .map_err(|e| AppError::Internal(e.to_string()))?;
         match found {
-            Some(a) if a.role == "instructor" || a.role == "volunteer" => Ok(Self {
-                user_id: a.user_id,
-                username: a.username,
-                role: a.role,
-            }),
+            Some(a)
+                if a.kind == "web"
+                    && (a.role == "instructor" || a.role == "volunteer") =>
+            {
+                Ok(Self {
+                    user_id: a.user_id,
+                    username: a.username,
+                    role: a.role,
+                })
+            }
             _ => Err(AppError::Unauthorized("staff login required".to_string())),
         }
     }
@@ -76,12 +107,12 @@ impl FromRequestParts<AppState> for AppAuth {
             .await
             .map_err(|e| AppError::Internal(e.to_string()))?;
         match found {
-            Some(a) => Ok(Self {
+            Some(a) if a.kind == "app" && a.role == "participant" => Ok(Self {
                 user_id: a.user_id,
                 username: a.username,
                 role: a.role,
             }),
-            None => Err(AppError::Unauthorized("unknown token".to_string())),
+            _ => Err(AppError::Unauthorized("unknown token".to_string())),
         }
     }
 }

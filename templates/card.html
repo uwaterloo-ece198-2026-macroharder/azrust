@@ -1,18 +1,19 @@
 <div
     id="card-{{ pid }}"
-    data-attention="{{ attention }}"
+    data-attention="{{ attention_value }}"
     {% if oob %}hx-swap-oob="true"{% endif %}
     class="card {{ stale_class }}"
 >
     <div class="card-head">
         <span class="code">{{ code }}</span
-        ><span class="attention-badge">▲ {{ attention }}</span>
+        ><span class="attention-badge">{{ attention_icon }} {{ attention_text }}</span>
     </div>
     <div class="hr">{{ hr }} <span>bpm</span></div>
     <div class="zone {{ zone_class }}">{{ zone_icon }} {{ zone_label }}</div>
     <div class="detail">{{ detail }}</div>
+    <div class="quality {{ quality_class }}">{{ quality_label }}</div>
     <div class="assign">{{ assign }} {{ zone_range }}</div>
-    <div class="battery">{{ battery }}</div>
+    <div class="battery {{ battery_class }}">{{ battery }}</div>
     <div class="stale-note">{{ stale_note }}</div>
     <div class="ops">
         <input type="checkbox" class="bulk-pick" data-pid="{{ pid }}" title="Select for group assign" aria-label="Select {{ code }} for group assign" />

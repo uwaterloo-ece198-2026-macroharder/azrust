@@ -9,7 +9,8 @@ set -eu
 
 HTMX_VER="2.0.4"
 SSE_VER="2.2.4"
-VUE_VER="3.5.13"
+PETITE_VUE_VER="0.4.1"
+CHARTJS_VER="4.4.7"
 TW_VER="4.3.3"
 
 cd "$(dirname "$0")/../static/vendor"
@@ -34,9 +35,13 @@ fetch htmx-ext-sse.js \
     "https://unpkg.com/htmx-ext-sse@${SSE_VER}/sse.js" \
     "https://cdn.jsdelivr.net/npm/htmx-ext-sse@${SSE_VER}/sse.js"
 
-fetch vue.esm-browser.js \
-    "https://unpkg.com/vue@${VUE_VER}/dist/vue.esm-browser.js" \
-    "https://cdn.jsdelivr.net/npm/vue@${VUE_VER}/dist/vue.esm-browser.js"
+fetch petite-vue.iife.js \
+    "https://cdn.jsdelivr.net/npm/petite-vue@${PETITE_VUE_VER}/dist/petite-vue.iife.js" \
+    "https://unpkg.com/petite-vue@${PETITE_VUE_VER}/dist/petite-vue.iife.js"
+
+fetch chart.umd.min.js \
+    "https://cdn.jsdelivr.net/npm/chart.js@${CHARTJS_VER}/dist/chart.umd.min.js" \
+    "https://unpkg.com/chart.js@${CHARTJS_VER}/dist/chart.umd.js"
 
 fetch tailwind-browser.js \
     "https://cdn.jsdelivr.net/npm/@tailwindcss/browser@${TW_VER}" \

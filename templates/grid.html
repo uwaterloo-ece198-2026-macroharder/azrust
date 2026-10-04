@@ -7,9 +7,6 @@
         <title>Live grid — Azrust</title>
         <script src="/static/vendor/htmx.min.js"></script>
         <script src="/static/vendor/htmx-ext-sse.js"></script>
-        <script type="importmap">
-            { "imports": { "vue": "/static/vendor/vue.esm-browser.js" } }
-        </script>
     </head>
     <body hx-ext="sse">
         {% include "_header.html" %}
@@ -106,6 +103,69 @@
                     applySort(saved);
                 }
             } catch (e) {}
+            // ---- Edit-safe live updates (Dashboard Design §4) ----
+            // A full-card OOB swap wipes open forms, typed-but-unsubmitted
+            // values, and focus — worse than a stale card. So a card with an
+            // open zone/assign form, a focused field, or dirty inputs keeps
+            // its DOM and drops the SSE update (the 1s tick brings a fresh
+            // one once editing ends). Snapshots are likewise skipped while
+            // ANY card is being edited; other cards keep updating via their
+            // own card events.
+            function cardIsEditing(card) {
+                if (!card) return false;
+                var ae = document.activeElement;
+                if (
+                    ae &&
+                    card.contains(ae) &&
+                    /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName) &&
+                    ae.type !== "checkbox"
+                )
+                    return true;
+                var forms = card.querySelectorAll(".zone-form, .assign-form");
+                for (var i = 0; i < forms.length; i++) {
+                    if (!forms[i].classList.contains("hidden")) return true;
+                    var inputs = forms[i].querySelectorAll("input");
+                    for (var j = 0; j < inputs.length; j++) {
+                        if (inputs[j].value !== "") return true;
+                    }
+                }
+                return false;
+            }
+            function anyCardEditing() {
+                return Array.prototype.some.call(
+                    grid.querySelectorAll("[id^=card-]"),
+                    cardIsEditing,
+                );
+            }
+            document.body.addEventListener("htmx:sseBeforeMessage", function (ev) {
+                var type = ev.detail && ev.detail.type;
+                if (type === "card") {
+                    var m = /id="card-(\d+)"/.exec((ev.detail && ev.detail.data) || "");
+                    var card = m && document.getElementById("card-" + m[1]);
+                    if (card && cardIsEditing(card)) ev.preventDefault();
+                } else if (type === "snapshot") {
+                    if (anyCardEditing()) ev.preventDefault();
+                }
+            });
+            // Bulk selections survive swaps: track checked pids and re-apply
+            // whenever the grid DOM is replaced (checked *property* assignment
+            // fires no mutation, so the observer can't loop on its own work).
+            var checkedPids = new Set();
+            grid.addEventListener("change", function (e) {
+                var box =
+                    e.target && e.target.closest
+                        ? e.target.closest(".bulk-pick")
+                        : null;
+                if (!box) return;
+                if (box.checked) checkedPids.add(box.dataset.pid);
+                else checkedPids.delete(box.dataset.pid);
+            });
+            new MutationObserver(function () {
+                grid.querySelectorAll(".bulk-pick").forEach(function (box) {
+                    var want = checkedPids.has(box.dataset.pid);
+                    if (box.checked !== want) box.checked = want;
+                });
+            }).observe(grid, { childList: true, subtree: true });
             // Keep the stable baseline current when a snapshot replaces cards.
             document.body.addEventListener("htmx:sseBeforeMessage", function (ev) {
                 if (ev.detail && ev.detail.type === "snapshot") {
@@ -172,6 +232,13 @@
                             return r.text();
                         })
                         .then(function (html) {
+                            // Selections are fulfilled: drop them so the
+                            // swap-restore doesn't re-check the fresh boxes.
+                            ids.forEach(function (id) {
+                                checkedPids.delete(String(id));
+                            });
+                            var svBox = document.getElementById("select-visible");
+                            if (svBox) svBox.checked = false;
                             // Server returns refreshed card fragments + an
                             // OOB #bulk-result summary.
                             var tmp = document.createElement("div");
@@ -214,7 +281,11 @@
                     document
                         .querySelectorAll("#grid .bulk-pick")
                         .forEach(function (c) {
+                            // Programmatic checks fire no change event, so
+                            // sync the swap-restore set explicitly.
                             c.checked = e.target.checked;
+                            if (c.checked) checkedPids.add(c.dataset.pid);
+                            else checkedPids.delete(c.dataset.pid);
                         });
                 });
             }

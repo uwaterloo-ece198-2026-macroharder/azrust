@@ -7,7 +7,9 @@ use tokio::sync::watch;
 use crate::protocol::{Command, CommandAckStatus, ServerMessage};
 
 /// A command waiting for a band that is currently offline. Flushed in order
-/// on the next WebSocket connection (the BLE-via-app leg is a future phase).
+/// on the next WebSocket connection, or drained by the app relay via
+/// `GET /api/device/commands` / piggybacked on `POST /api/ingest` and
+/// written to the band's BLE `command` characteristic (Protocol §5-§6.2).
 #[derive(Clone, Debug)]
 pub struct PendingCmd {
     pub cmd_id: i64,

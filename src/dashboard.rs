@@ -102,14 +102,19 @@ pub async fn card_data(pool: &sqlx::PgPool, e: &LiveEntry) -> CardData {
 struct CardTemplate {
     pid: i64,
     code: String,
-    attention: String,
+    attention_value: String,
+    attention_icon: &'static str,
+    attention_text: String,
     hr: String,
     zone_class: &'static str,
     zone_icon: &'static str,
     zone_label: String,
     detail: String,
+    quality_class: &'static str,
+    quality_label: String,
     assign: String,
     zone_range: String,
+    battery_class: &'static str,
     battery: String,
     stale_class: &'static str,
     stale_note: String,
@@ -117,8 +122,11 @@ struct CardTemplate {
     oob: bool,
 }
 
-/// Quality cutoff for the ✓ good / ! check indicator (Product §6.3; TBD).
-const QUALITY_GOOD_CUTOFF: f64 = 0.6;
+/// Quality cutoff for the ✓ good / ! check indicator (Product §6.3).
+/// Single source of truth: [`crate::scorer::QUALITY_CHECK_BELOW`].
+fn quality_good_cutoff() -> f64 {
+    crate::scorer::QUALITY_CHECK_BELOW
+}
 
 /// One-line assignment display shared by cards and the volunteer view.
 pub fn assignment_line(exercise: &Option<String>, target_reps: Option<i64>) -> String {
@@ -160,6 +168,11 @@ fn render_inner(d: &CardData, cmd_status: Option<&str>, oob: bool) -> String {
         _ => ("zone-weak", "○", "signal weak".to_string()),
     };
     let hr = d.hr.map(|h| h.to_string()).unwrap_or_else(|| "—".to_string());
+    let (attention_icon, attention_text) = if d.attention >= 0.5 {
+        ("▲", format!("{:.2} needs help", d.attention))
+    } else {
+        ("·", format!("{:.2}", d.attention))
+    };
     let mut parts = Vec::new();
     if let Some(r) = d.reps {
         parts.push(format!("reps {r}"));
@@ -167,14 +180,13 @@ fn render_inner(d: &CardData, cmd_status: Option<&str>, oob: bool) -> String {
     if let Some(i) = d.intensity {
         parts.push(format!("intensity {i:.2}"));
     }
-    if let Some(q) = d.quality_avg {
-        let mark = if q >= QUALITY_GOOD_CUTOFF {
-            "✓ good"
-        } else {
-            "! check"
-        };
-        parts.push(format!("quality {mark} ({q:.2})"));
-    }
+    let (quality_class, quality_label) = match d.quality_avg {
+        Some(q) if q >= quality_good_cutoff() => {
+            ("quality-good", format!("quality ✓ good ({q:.2})"))
+        }
+        Some(q) => ("quality-check", format!("quality ! check form ({q:.2})")),
+        None => ("", String::new()),
+    };
     if let Some(rpe) = d.rpe {
         parts.push(format!("RPE {rpe}"));
     }
@@ -188,10 +200,10 @@ fn render_inner(d: &CardData, cmd_status: Option<&str>, oob: bool) -> String {
         (Some(lo), Some(hi)) => format!("{lo}–{hi} bpm"),
         _ => String::new(),
     };
-    let battery = match d.battery {
-        Some(b) if b <= 20 => "⚠ low battery".to_string(),
-        Some(b) => format!("🔋 {b}%"),
-        None => String::new(),
+    let (battery_class, battery) = match d.battery {
+        Some(b) if b <= 20 => ("battery-low", "⚠ low battery".to_string()),
+        Some(b) => ("", format!("🔋 {b}%", )),
+        None => ("", String::new()),
     };
     let (stale_class, stale_note) = if d.stale_secs >= 15 {
         ("stale", format!("stale · {}s ago", d.stale_secs))
@@ -201,14 +213,19 @@ fn render_inner(d: &CardData, cmd_status: Option<&str>, oob: bool) -> String {
     CardTemplate {
         pid: d.pid,
         code: d.code.clone(),
-        attention: format!("{:.2}", d.attention),
+        attention_value: format!("{:.2}", d.attention),
+        attention_icon,
+        attention_text,
         hr,
         zone_class,
         zone_icon,
         zone_label,
         detail,
+        quality_class,
+        quality_label,
         assign,
         zone_range,
+        battery_class,
         battery,
         stale_class,
         stale_note,
@@ -307,7 +324,7 @@ pub fn render_vol_list(entries: &[RankedEntry]) -> String {
              <span class=\"code\">{code}</span> \
              <span class=\"reason\">{reasons}</span> \
              <span class=\"assign\">{assign}</span> \
-             <span class=\"attention-bar\" style=\"width:{pct}%\"></span>\
+             <span class=\"attention-bar\" role=\"progressbar\" aria-valuenow=\"{pct}\" aria-valuemin=\"0\" aria-valuemax=\"100\" aria-label=\"Attention {pct} percent\" style=\"width:{pct}%\"></span>\
              </a></li>",
             pid = e.pid,
             rank = rank + 1,

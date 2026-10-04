@@ -119,12 +119,16 @@ pub enum ServerMessage {
 
 // Whole-packet validation per API spec §1 + v3 delta.
 // Any failure rejects the entire packet (422); the caller maps Err -> invalid_frame.
+// Unknown frame `v` is stored, not rejected (ARCHITECTURE §5.5 evolvability).
 pub fn validate(packet: &FramesPacket, now_ms: i64) -> Result<(), String> {
     if packet.frames.len() > 100 {
         return Err("too many frames (max 100)".to_string());
     }
     let mut prev_seq: Option<i64> = None;
     for (i, f) in packet.frames.iter().enumerate() {
+        if f.v != 2 {
+            tracing::warn!(frame = i, v = f.v, "unknown frame schema version, storing as-sent");
+        }
         if let Some(prev) = prev_seq {
             if f.seq <= prev {
                 return Err(format!("frames[{i}].seq is not increasing"));

@@ -46,10 +46,10 @@
 
     /* Components (layered so page utilities can still override). */
     @layer components {
-        /* Buttons: compact 32px height for dense dashboard use. */
+        /* Buttons: 44px minimum touch target (Dashboard Design §3.3). */
         .btn {
             @apply inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium cursor-pointer transition-colors duration-150 select-none no-underline;
-            min-height: 32px;
+            min-height: 44px;
             line-height: 1.25;
         }
         .btn:hover {
@@ -59,9 +59,10 @@
             @apply opacity-50 cursor-default;
         }
         /* Compact variant for repeated/secondary buttons (e.g. session blocks,
-       per-card ops). Doesn't dominate the bar. */
+       per-card ops). Still meets the 44px touch target. */
         .btn-sm {
-            min-height: 28px;
+            min-height: 44px;
+            min-width: 44px;
             @apply px-2 py-1 text-xs rounded-md;
         }
         .btn-primary {
@@ -83,10 +84,10 @@
             @apply bg-slate-100;
         }
 
-        /* Form fields: compact 32px height, visible focus ring via :focus-visible. */
+        /* Form fields: 44px minimum touch target, visible focus ring via :focus-visible. */
         .field {
             @apply rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-900;
-            min-height: 32px;
+            min-height: 44px;
             line-height: 1.25;
         }
         textarea.field {
@@ -144,8 +145,11 @@
 
         /* Live participant card (SSE-swapped fragments use the same classes). */
         .card {
-            @apply bg-white rounded-xl border border-slate-200 p-6 m-4;
+            @apply bg-white rounded-xl border border-slate-200 p-6;
             box-shadow: 0 1px 2px rgb(0 0 0 / 0.06);
+        }
+        .card:not(#grid *) {
+            @apply m-4;
         }
         .card.stale {
             @apply opacity-60;
@@ -183,9 +187,19 @@
         }
         .detail,
         .assign,
+        .quality,
         .battery,
         .stale-note {
             @apply text-sm text-gray-700 mt-1;
+        }
+        .quality-good {
+            @apply text-emerald-600 font-semibold;
+        }
+        .quality-check {
+            @apply text-amber-600 font-semibold;
+        }
+        .battery-low {
+            @apply text-amber-700 font-semibold;
         }
         .ops {
             @apply flex flex-wrap items-center gap-1.5 mt-1.5;
@@ -216,7 +230,7 @@
         }
         #vol-list a {
             @apply flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-900 no-underline;
-            min-height: 32px;
+            min-height: 44px;
         }
         #vol-list a:hover {
             @apply no-underline;
@@ -243,8 +257,8 @@
             @apply mb-2 text-slate-900;
         }
         .bulk-pick {
-            width: 22px;
-            height: 22px;
+            width: 24px;
+            height: 24px;
             accent-color: var(--color-brand-600);
         }
 
@@ -262,7 +276,7 @@
         }
         #app-header nav a {
             @apply text-white no-underline text-sm font-medium;
-            min-height: 32px;
+            min-height: 44px;
             display: inline-flex;
             align-items: center;
         }

@@ -204,8 +204,15 @@ async fn handle_msg(
                 }
             };
             match parsed {
-                DeviceMessage::Hello { .. } | DeviceMessage::Ignored => true,
+                DeviceMessage::Hello { .. } => true,
+                DeviceMessage::Ignored => {
+                    tracing::warn!(device_id, "unknown device message type, ignored");
+                    true
+                }
                 DeviceMessage::CommandAck { cmd_id, status } => {
+                    if status == crate::protocol::CommandAckStatus::Ignored {
+                        tracing::warn!(device_id, cmd_id, "band ignored command (unknown cmd?)");
+                    }
                     state.registry.record_ack(device_id, cmd_id, status);
                     true
                 }

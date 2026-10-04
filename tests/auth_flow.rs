@@ -116,13 +116,23 @@ async fn token_create_lookup_revoke() {
 #[tokio::test]
 async fn turnstile_disabled_accepts_anything() {
     let v = Verifier::disabled();
-    assert!(v.verify("whatever").await.is_ok());
+    assert!(v.verify("whatever", "login", None).await.is_ok());
 }
 
 #[tokio::test]
 async fn turnstile_enabled_rejects_empty_without_network() {
     let v = Verifier::live(String::new());
-    assert!(v.verify("").await.is_err());
+    assert!(v.verify("", "login", None).await.is_err());
+}
+
+#[tokio::test]
+async fn turnstile_live_rejects_when_hostnames_unconfigured() {
+    // Fail-closed without a network call: secret set but no hostname
+    // allowlist (or an oversized token) must reject.
+    let v = Verifier::live("some-secret".to_string());
+    assert!(v.verify("some-token", "login", None).await.is_err());
+    let long = "x".repeat(2049);
+    assert!(v.verify(&long, "login", None).await.is_err());
 }
 
 #[tokio::test]

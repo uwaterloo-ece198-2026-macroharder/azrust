@@ -22,9 +22,22 @@ async fn main() {
     db::migrate(&pool).await.expect("run migrations");
 
     let mut app_state = AppState::new(pool);
+    // Canonical Turnstile env: secret lives only in the env/secret store
+    // (`TURNSTILE_SECRET`), never in chat, logs, or diffs. `TURNSTILE_HOSTNAMES`
+    // is the deployment-specific frontend hostname allowlist compared against
+    // siteverify's `hostname` (e.g. local: `localhost,127.0.0.1`; production:
+    // the real host only — never mix `localhost` into production).
     if let Ok(secret) = env::var("TURNSTILE_SECRET") {
         if !secret.is_empty() {
-            app_state.turnstile = Verifier::live(secret);
+            let hostnames = env::var("TURNSTILE_HOSTNAMES")
+                .map(|v| ece198_macroharder_azrust::auth::turnstile::parse_hostnames(&v))
+                .unwrap_or_default();
+            if hostnames.is_empty() {
+                tracing::warn!(
+                    "TURNSTILE_SECRET is set but TURNSTILE_HOSTNAMES is empty: Turnstile verification will fail closed until hostnames are configured"
+                );
+            }
+            app_state.turnstile = Verifier::live_with_hostnames(secret, hostnames);
         }
     }
     if env::var("OFFLINE_DEMO").as_deref() == Ok("1") {
@@ -43,7 +56,12 @@ async fn main() {
         .await
         .expect("bind listener");
     tracing::info!("azrust listening on 0.0.0.0:{port}");
-    axum::serve(listener, router(app_state))
-        .await
-        .expect("serve");
+    // `ConnectInfo` feeds IP+username auth rate limiting (Backend §7).
+    // Tests using `oneshot` get `None` and fall back to username-only keys.
+    axum::serve(
+        listener,
+        router(app_state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await
+    .expect("serve");
 }

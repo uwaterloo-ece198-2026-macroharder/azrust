@@ -1,7 +1,7 @@
 # Dashboard Design
 
 Status: draft v1.1 — companion to `Server API Specification.md` (endpoints), `ARCHITECTURE.md` (runtime), `Server Backend Design.md` v0.3 §4–5, `Product Design.md` v1.0 §4–5.
-Stack: Askama (server HTML) + htmx + SSE extension + Tailwind CSS + Vue islands (charts only). No SPA, no map in v1.
+Stack: Askama (server HTML) + htmx + SSE extension + Tailwind CSS + petite-vue + Chart.js islands (charts only). No SPA, no map in v1.
 
 ## 1. Goals / Non-goals
 
@@ -16,7 +16,7 @@ templates/
   login.html         # extends base; Turnstile widget div + username/password; POST /login
   grid.html          # GET / — session bar + sort toggle + bulk bar + <div id="grid" sse-connect="/stream" sse-swap="...">
   card.html          # fragment per participant, element id="card-{id}", OOB swap; also used for snapshot loop
-  detail.html        # GET /participants/{id} — profile + zone/assign forms + <div id="chart" data-pid> Vue island (outside hx-swap)
+  detail.html        # GET /participants/{id} — profile + zone/assign forms + <div id="chart" data-pid> petite-vue + Chart.js island (outside hx-swap)
   sessions.html      # GET /sessions list + start form
   session.html       # GET /sessions/{id} — summary table (incl. RPE) + advisory box + export links
   volunteer.html     # GET /volunteer — ranked <ol id="vol-list" sse-connect="/volunteer/stream">
@@ -30,9 +30,10 @@ Base head (vendored — no CDN, offline-demo safe; shared partial `templates/_tw
 <style type="text/tailwindcss"> ... app classes via @apply ... </style>
 <script src="/static/vendor/htmx.min.js"></script>
 <script src="/static/vendor/htmx-ext-sse.js"></script>
-<script type="importmap">{"imports":{"vue":"/static/vendor/vue.esm-browser.js"}}</script>
+<script src="/static/vendor/chart.umd.min.js" defer></script>
+<script src="/static/vendor/petite-vue.iife.js" defer></script>
 ```
-Vendor step: `scripts/vendor.sh` pins htmx/htmx-sse/Vue/Tailwind-browser versions into `static/vendor/`; server serves `/static/*` via `ServeDir`. Offline flag covers Turnstile only — dashboard JS/CSS always works without internet.
+Vendor step: `scripts/vendor.sh` pins htmx/htmx-sse/petite-vue/Chart.js/Tailwind-browser versions into `static/vendor/`; server serves `/static/*` via `ServeDir`. Offline flag covers Turnstile only — dashboard JS/CSS always works without internet.
 
 ## 3. Pages
 
@@ -41,7 +42,7 @@ Centered Tailwind card (`max-w-sm mx-auto mt-24 p-6 rounded-xl shadow bg-white`)
 
 ### 3.2 `GET /` — instructor live grid (role=instructor)
 Session bar (`#session-header`, Product §5.1): start time, elapsed time (server-rendered at snapshot, ticked client-side), current block badge, live count (`N live`). Block buttons (`warmup/cardio/strength/cooldown` → `hx-post="/sessions/{id}/block" hx-swap="outerHTML" hx-target="#session-header"`), end-session button (confirm), link to `/sessions`, `/admin/*`, `/volunteer` (preview).
-Controls row: sort toggle (`Stable | By need`, client-side `<select id="sort">` persisted in `localStorage`; `By need` reorders cards by `data-attention` desc without server round-trip; default `Stable` so nothing jumps while reading) + bulk-select (`checkbox` per card, `Select visible` helper) + bulk assign form (`exercise/category/reps/note` → `hx-post="/sessions/{id}/assignments/bulk"` with checked ids, `hx-target="#grid"` refresh + result toast `assigned N · queued M`).
+Controls row: sort toggle (`Stable | By need`, client-side `<select id="sort">` persisted in `localStorage`; `By need` reorders cards by `data-attention` desc without server round-trip; default `Stable` so nothing jumps while reading) + bulk-select (`checkbox` per card, `Select visible` helper) + bulk assign form (`exercise/category/reps/note` → `hx-post="/sessions/{id}/assignments/bulk"` with checked ids, `hx-target="#grid"` refresh + result toast `assigned N · delivered D · queued Q · stored S`).
 Grid: `<div id="grid" class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4" sse-connect="/stream" sse-swap="snapshot,card,location">`.
 - `snapshot` event: `innerHTML` of `#grid` replaced by full `card.html` loop.
 - `card` event: payload has `id="card-{pid}"` + `hx-swap-oob="true"` → patches single card, preserves hover/focus/scroll + Vue islands elsewhere.
@@ -71,13 +72,13 @@ Fixed structure (so OOB swap is stable):
 Zone + quality (Tailwind, icon + text always): zone `below → sky ● below`, `in → emerald ● in zone`, `above → rose ▲ above zone`, `unknown/weak → gray ○ signal weak`; quality `good → emerald ✓ good`, `check → amber ! check form` (threshold TBD, server renders); stale adds amber ring + "stale · Ns ago". Battery `≤20 → amber "low battery"` badge (flag reason, not attention rank). Type scale arm's-length: code `text-lg`, HR `text-3xl`, min touch target 44px. Attention badge sorted desc on server for volunteer; instructor grid default stable order, `By need` toggle reorders client-side by `data-attention`.
 
 ### 3.4 `GET /participants/{id}` — detail (instructor)
-Profile line (code, rest/max HR), current zone + assignment, zone/assign forms (same POSTs, `hx-target` = inline panel). Chart island: `<div id="chart-{id}" data-pid="7" data-from data-to>` mounted by Vue (`/static/chart.js`), fetches `GET /api/participants/{id}/records?type=activity&limit=500` + `/latest` for header. Tabs: `This session | Across sessions` (Product §5.2 — across-sessions passes wider `from/to`, same endpoint, no session filter). RPE presses shown as markers on the HR chart; quality chart shows good/check band. Island sits outside any `hx-swap` target. Location history link (`type=location`) listed as table (no map).
+Profile line (code, rest/max HR), current zone + assignment, zone/assign forms (same POSTs, `hx-target` = inline panel). Chart island: `<div id="chart-{id}" data-pid="7" v-scope="HistoryChart({ pid: 7, cutoff: 0.6 })">` mounted by petite-vue (`/static/chart.js` + vendored `chart.umd.min.js`), fetches `GET /api/participants/{id}/records?type=activity&limit=500` + `/latest` for header. Tabs: `This session | Across sessions` (Product §5.2 — across-sessions passes `from=0`, same endpoint, no session filter). Quality cutoff comes from the server (`scorer::QUALITY_CHECK_BELOW`, single source of truth with cards/advisory). Header shows assigned exercise/target + zone range (assigned-vs-done context). HR line is zone-segmented, quality is a 0–1 line with good/check colors, RPE presses are triangle markers with tooltips. Island stays live via native `EventSource("/stream")`: `card` events for its pid trigger a debounced (5s) re-fetch, so the chart and header track the session without a reload. Island sits outside any `hx-swap` target. Location history link (`type=location`) listed as table (no map).
 
 ### 3.5 `GET /sessions`, `GET /sessions/{id}`
 List: table (id, started, ended, block, counts) + start form. Past view: per-participant summary table (from `/api/sessions/{id}/summary` — columns time-in-zone, reps, quality, RPE count/max/last, assigned-vs-done), advisory box (from `/advisory`, prose list + instructor notes textarea — notes are local-only in v1), export buttons (`/export?format=json|csv` as plain links with `download`).
 
 ### 3.6 `GET /volunteer` + `GET /volunteer/{id}` (role=volunteer, instructor preview allowed)
-Ranked `<ol id="vol-list" sse-connect="/volunteer/stream">`: each `<li id="vol-{id}">` is a link to `/volunteer/{id}`, shows rank #, code, one-line reason (e.g. "above zone 3 min · quality dropping · low battery"), attention bar (`w-[73%]` Tailwind arbitrary). Detail page: code + assigned exercise/target + flag reason + last-seen only — no buttons, no forms. Any direct POST attempt → server 403 (UI hiding is not the guard).
+Ranked `<ol id="vol-list" sse-connect="/volunteer/stream">`: each `<li id="vol-{id}">` is a link to `/volunteer/{id}`, shows rank #, code, one-line reason (e.g. "above zone 3 min · quality dropping · low battery"), attention bar (inline `width:N%` + `role="progressbar"` with `aria-valuenow`). Detail page: code + assigned exercise/target + flag reason + last-seen only — no buttons, no forms. Any direct POST attempt → server 403 (UI hiding is not the guard).
 
 ### 3.7 Admin (`/admin/participants|devices|staff`, instructor only)
 Plain tables + create forms; POST returns `<tr>` fragment appended via `hx-swap="beforeend"`. Device token shown once in a dismissible banner. No SSE on these pages.
@@ -88,7 +89,8 @@ Plain tables + create forms; POST returns `<tr>` fragment appended via `hx-swap=
 - `snapshot`: full grid innerHTML (first message every connect). `card`: single OOB fragment (`hx-swap-oob="true"`). `location`: JSON, ignored unless detail island subscribes.
 - Keepalive comment 15–30s (htmx ignores). Lagged broadcast → server sends fresh `snapshot` (client needs no logic).
 - Forms: `hx-post` + `hx-target` = card/panel + `hx-swap="outerHTML"`; server returns updated `card.html` (or row `<tr>`) on 200, error banner fragment on 4xx (no redirect for htmx requests — detect via `HX-Request` header).
-- Vue islands: never inside `hx-swap` target; if unavoidable, `hx-preserve` + stable `id`. All JS vendored under `/static/vendor` (pinned versions via `scripts/vendor.sh`).
+- Edit-safe swaps: `htmx:sseBeforeMessage` + `preventDefault()` drops `card` swaps for cards with an open zone/assign form, focused field, or dirty inputs (and `snapshot` while any card edits) — a stale card beats a wiped form. Bulk checkbox selections are tracked by pid and re-applied after any grid swap.
+- petite-vue + Chart.js islands: never inside `hx-swap` target; if unavoidable, `hx-preserve` + stable `id`. All JS vendored under `/static/vendor` (pinned versions via `scripts/vendor.sh`).
 
 ## 5. Styling (Tailwind CSS only)
 

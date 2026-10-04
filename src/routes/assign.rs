@@ -390,6 +390,7 @@ pub async fn bulk(
         .map_err(|e| AppError::Internal(e.to_string()))?;
     let mut delivered = 0;
     let mut queued = 0;
+    let mut stored = 0;
     for pid in &b.participant_ids {
         if let Some(dev) = linked_device(&state.pool, *pid).await? {
             let (_, outcome) = state.registry.dispatch(
@@ -404,6 +405,9 @@ pub async fn bulk(
                 Dispatch::Sent => delivered += 1,
                 Dispatch::Queued => queued += 1,
             }
+        } else {
+            // No band linked: assignment stored, nothing to dispatch.
+            stored += 1;
         }
     }
     if is_htmx(&headers) {
@@ -441,10 +445,11 @@ pub async fn bulk(
             }
         }
         out.push_str(&format!(
-            "<div id=\"bulk-result\" hx-swap-oob=\"true\">assigned {} · delivered {} · queued {}</div>",
+            "<div id=\"bulk-result\" hx-swap-oob=\"true\">assigned {} · delivered {} · queued {} · stored {}</div>",
             b.participant_ids.len(),
             delivered,
-            queued
+            queued,
+            stored
         ));
         return Ok((StatusCode::OK, Html(out)).into_response());
     }
@@ -456,6 +461,7 @@ pub async fn bulk(
             "assigned": b.participant_ids.len(),
             "delivered": delivered,
             "queued": queued,
+            "stored": stored,
         })),
     )
         .into_response())

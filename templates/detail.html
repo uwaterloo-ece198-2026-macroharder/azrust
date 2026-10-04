@@ -6,9 +6,14 @@
         {% include "_tw.html" %}
         <title>{{ code }} — Azrust</title>
         <script src="/static/vendor/htmx.min.js"></script>
-        <script type="importmap">
-            { "imports": { "vue": "/static/vendor/vue.esm-browser.js" } }
-        </script>
+        <!-- ?v= query busts heuristic browser caching of vendored/app JS:
+             detail.html and chart.js must stay in sync (e.g. @vue:mounted
+             handlers), otherwise the island mounts against a stale store.
+             ServeDir ignores the query when resolving the file. Bump on
+             any static/ JS change. -->
+        <script src="/static/vendor/chart.umd.min.js?v=4" defer></script>
+        <script src="/static/vendor/petite-vue.iife.js?v=4" defer></script>
+        <script src="/static/chart.js?v=4" defer></script>
     </head>
     <body>
         {% include "_header.html" %}
@@ -18,8 +23,25 @@
             {% include "detail_panel.html" %}
             <section class="card">
                 <h2 class="mt-0">History</h2>
-                <div id="chart-{{ pid }}" data-pid="{{ pid }}">
-                    <canvas></canvas>
+                <div
+                    id="chart-{{ pid }}"
+                    data-pid="{{ pid }}"
+                    v-scope="HistoryChart({ pid: {{ pid }}, cutoff: {{ quality_cutoff }} })"
+                    @vue:mounted="start"
+                    @vue:unmounted="stop"
+                >
+                    <div>
+                        <button class="btn btn-ghost" @click="setTab('session')" :disabled="tab === 'session'">This session</button>
+                        <button class="btn btn-ghost" @click="setTab('all')" :disabled="tab === 'all'">Across sessions</button>
+                        <span v-if="headerCode"> · {{ "{{ headerCode }}" }} · {{ "{{ frameCount }}" }} frames</span>
+                    </div>
+                    <p class="text-sm text-gray-700">
+                        Assigned {{ "{{ assignmentLine }}" }} · Zone {{ "{{ zoneLine }}" }}
+                    </p>
+                    <p v-if="notice">{{ "{{ notice }}" }}</p>
+                    <div style="position: relative; height: 260px">
+                        <canvas aria-label="Heart rate and quality history"></canvas>
+                    </div>
                 </div>
                 <p>
                     <a href="/participants/{{ pid }}/location"
@@ -27,7 +49,6 @@
                     >
                 </p>
             </section>
-            <script type="module" src="/static/chart.js"></script>
         </main>
     </body>
 </html>

@@ -136,6 +136,10 @@ fn summarize(
     let mut rpe_count = 0usize;
     let mut rpe_max: Option<i64> = None;
     let mut rpe_last: Option<i64> = None;
+    // v3 delta: repeated identical `rpe` across consecutive windows is one
+    // log (band repeats the press). `None` breaks the chain, so press 7,
+    // omit, press 7 counts twice while 7,7 counts once.
+    let mut prev_rpe: Option<i64> = None;
     let mut battery_low = false;
     let mut frames = 0usize;
     for r in recs {
@@ -164,10 +168,15 @@ fn summarize(
                 }
             }
         }
-        if let Some(rpe) = d.get("rpe").and_then(|v| v.as_i64()) {
-            rpe_count += 1;
-            rpe_max = Some(rpe_max.map_or(rpe, |m: i64| m.max(rpe)));
-            rpe_last = Some(rpe);
+        match d.get("rpe").and_then(|v| v.as_i64()) {
+            Some(rpe) if Some(rpe) == prev_rpe => {}
+            Some(rpe) => {
+                rpe_count += 1;
+                rpe_max = Some(rpe_max.map_or(rpe, |m: i64| m.max(rpe)));
+                rpe_last = Some(rpe);
+                prev_rpe = Some(rpe);
+            }
+            None => prev_rpe = None,
         }
         if d.get("battery").and_then(|b| b.as_i64()).is_some_and(|b| b <= 20) {
             battery_low = true;
@@ -231,7 +240,7 @@ pub fn advisories(sum: &SessionSummary) -> Vec<String> {
         let qdrop = [p.avg_quality.consistency, p.avg_quality.rom, p.avg_quality.smoothness]
             .iter()
             .flatten()
-            .any(|q| *q < 0.5);
+            .any(|q| *q < crate::scorer::QUALITY_CHECK_BELOW);
         if qdrop && p.frames >= 2 {
             out.push(format!(
                 "{} movement quality needs a check",
@@ -279,5 +288,21 @@ mod logic_tests {
         assert_eq!(s.total_reps, 3);
         assert_eq!(s.rpe.max, Some(7));
         assert_eq!(s.done_vs_assigned.as_deref(), Some("3/10 reps"));
+    }
+
+    #[test]
+    fn repeated_rpe_in_consecutive_windows_counts_once() {
+        let recs = vec![
+            activity("in", 1, 0.9, Some(7)),
+            activity("in", 1, 0.9, Some(7)),
+            activity("in", 1, 0.9, Some(8)),
+            activity("in", 1, 0.9, Some(8)),
+            activity("in", 1, 0.9, None),
+            activity("in", 1, 0.9, Some(7)),
+        ];
+        let s = summarize(7, "P-1", &recs, None);
+        assert_eq!(s.rpe.count, 3);
+        assert_eq!(s.rpe.max, Some(8));
+        assert_eq!(s.rpe.last, Some(7));
     }
 }

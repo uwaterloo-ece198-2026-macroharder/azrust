@@ -6,6 +6,7 @@ pub mod device_ws;
 pub mod ingest_http;
 pub mod pages;
 pub mod participant;
+pub mod relay;
 pub mod stream;
 pub mod volunteer;
 
@@ -22,6 +23,8 @@ pub fn router(state: AppState) -> Router {
         .nest_service("/static", ServeDir::new("static"))
         .route("/api/time", get(server_time))
         .route("/api/ingest", post(ingest_http::ingest))
+        .route("/api/device/commands", get(relay::commands))
+        .route("/api/device/ack", post(relay::ack))
         .route("/ws/device", get(device_ws::device_ws))
         .route("/login", post(auth::login))
         .route("/logout", post(auth::logout))

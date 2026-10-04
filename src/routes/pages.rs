@@ -7,16 +7,19 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::Form;
 use serde::Deserialize;
 
-use crate::auth::guard::InstructorAuth;
+use crate::auth::guard::{InstructorAuth, InstructorPageAuth};
 use crate::dashboard;
 use crate::error::AppError;
 use crate::live::LiveEntry;
 use crate::state::AppState;
 
-/// Cloudflare test sitekey (public, always passes); override for prod.
+/// Production Turnstile sitekey for the existing widget. Override with
+/// `TURNSTILE_SITEKEY` for local dev (e.g. Cloudflare's public test key
+/// `1x00000000000000000000BB` paired with its test secret). The secret's
+/// widget and this sitekey must belong to the same Turnstile widget.
 pub(crate) fn sitekey() -> String {
     std::env::var("TURNSTILE_SITEKEY")
-        .unwrap_or_else(|_| "1x00000000000000000000BB".to_string())
+        .unwrap_or_else(|_| "0x4AAAAAAFNmModtFFnzgS9f".to_string())
 }
 
 #[derive(Template)]
@@ -68,9 +71,10 @@ struct SessionHeaderTemplate {
 }
 
 /// Instructor live grid (Dashboard Design §3.2).
+/// Logged-out browsers 303 to `/login` via [`InstructorPageAuth`].
 pub async fn grid(
     State(state): State<AppState>,
-    _auth: InstructorAuth,
+    _auth: InstructorPageAuth,
 ) -> Result<Html<String>, AppError> {
     let session: Option<(i64, chrono::DateTime<chrono::Utc>, Option<String>)> = sqlx::query_as(
         "SELECT id, started_at, block FROM sessions WHERE ended_at IS NULL LIMIT 1",
@@ -84,6 +88,10 @@ pub async fn grid(
             "<section class=\"card\"><h2 class=\"mt-0\">No active session</h2>\
              <p>Start one to see live data.</p>\
              <form method=\"post\" action=\"/sessions\">\
+             <select name=\"block\" class=\"field\" aria-label=\"Block\">\
+             <option value=\"warmup\">warmup</option><option value=\"cardio\">cardio</option>\
+             <option value=\"strength\">strength</option><option value=\"cooldown\">cooldown</option></select>\
+             <input name=\"notes\" class=\"field\" placeholder=\"notes\" aria-label=\"Session notes\"/>\
              <button class=\"btn btn-primary\">Start session</button></form></section>",
         )));
     };
@@ -112,6 +120,9 @@ struct DetailTemplate {
     max: String,
     assignment: String,
     zone: String,
+    /// Quality good/check cutoff (scorer::QUALITY_CHECK_BELOW) for the
+    /// petite-vue + Chart.js island (single source of truth, §3.4).
+    quality_cutoff: f64,
     /// Used by the shared detail_panel.html include (empty on first render).
     cmd_status: String,
 }
@@ -156,6 +167,7 @@ pub async fn detail(
                 (Some(lo), Some(hi)) => format!("{lo}–{hi} bpm"),
                 _ => "—".to_string(),
             },
+            quality_cutoff: crate::scorer::QUALITY_CHECK_BELOW,
             cmd_status: String::new(),
         }
         .render()
@@ -281,8 +293,10 @@ pub async fn sessions(
                 .into_iter()
                 .map(|(id, started, ended, block, participants, frames)| SessionRow {
                     id,
-                    started: started.to_rfc3339(),
-                    ended: ended.map(|e| e.to_rfc3339()).unwrap_or_else(|| "open".to_string()),
+                    started: started.format("%Y-%m-%d %H:%M").to_string(),
+                    ended: ended
+                        .map(|e| e.format("%Y-%m-%d %H:%M").to_string())
+                        .unwrap_or_else(|| "open".to_string()),
                     block: block.unwrap_or_else(|| "—".to_string()),
                     participants: participants.unwrap_or(0),
                     frames: frames.unwrap_or(0),
@@ -562,22 +576,28 @@ pub async fn admin_create_participant(
     if f.code.trim().is_empty() {
         return Err(AppError::BadRequest("code required".to_string()));
     }
+    let rest_hr = opt_int(f.rest_hr)?;
+    let max_hr = opt_int(f.max_hr)?;
+    let rest_txt = rest_hr.map(|v| v.to_string()).unwrap_or_else(|| "—".to_string());
+    let max_txt = max_hr.map(|v| v.to_string()).unwrap_or_else(|| "—".to_string());
     let r = sqlx::query_scalar::<_, i64>(
         "INSERT INTO participants (code, rest_hr, max_hr) VALUES ($1,$2,$3) RETURNING id",
     )
     .bind(f.code.trim())
-    .bind(opt_int(f.rest_hr)?)
-    .bind(opt_int(f.max_hr)?)
+    .bind(rest_hr)
+    .bind(max_hr)
     .fetch_one(&state.pool)
     .await;
     match r {
         Ok(id) if headers.contains_key("hx-request") => {
             Ok(Html(format!(
-                "<tr><td>{}</td><td></td><td></td><td>—</td>\
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>—</td>\
                  <td><form method=\"post\" action=\"/admin/participants/{}/archive\" \
                  hx-post=\"/admin/participants/{}/archive\" hx-target=\"closest tr\" hx-swap=\"outerHTML\">\
                  <button class=\"btn btn-ghost btn-sm\">Archive</button></form></td></tr>",
                 dashboard::html_escape(f.code.trim()),
+                dashboard::html_escape(&rest_txt),
+                dashboard::html_escape(&max_txt),
                 id,
                 id
             ))
@@ -683,7 +703,8 @@ pub async fn admin_create_device(
         Ok(_) if headers.contains_key("hx-request") => Ok(Html(format!(
             "<tr><td>{}</td><td>—</td></tr>\
              <div id=\"token-banner\" hx-swap-oob=\"true\" class=\"advisory\">\
-             Token for {} (shown once — copy it now): <code>{}</code></div>",
+             Token for {} (shown once — copy it now): <code>{}</code>\
+             <button type=\"button\" class=\"btn btn-ghost btn-sm\" onclick=\"document.getElementById('token-banner').remove()\" aria-label=\"Dismiss\">Dismiss</button></div>",
             dashboard::html_escape(f.hw_id.trim()),
             dashboard::html_escape(f.hw_id.trim()),
             dashboard::html_escape(&f.token),

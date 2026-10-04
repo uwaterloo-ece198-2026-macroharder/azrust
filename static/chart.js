@@ -1,120 +1,367 @@
-// Participant history island (Dashboard Design: Vue island outside hx-swap).
-// Mounts on <div id="chart-{pid}" data-pid="{pid}"> (see detail.html).
-// Fetches /api/participants/{id}/records?type=activity (+ /latest header)
-// with the instructor cookie (same-origin fetch) and draws HR + quality.
-import { createApp, ref, onMounted, watch } from "vue";
+// Participant history island (Dashboard Design §3.4).
+// petite-vue store + real Chart.js, no build step. Mounted from detail.html:
+//   <div v-scope="HistoryChart({ pid: 7, cutoff: 0.6 })"
+//        @vue:mounted="start" @vue:unmounted="stop">
+// Fetches /api/participants/{id}/records?type=activity (+ /latest for the
+// header/assignment line) with the instructor cookie (same-origin fetch).
+// Stays live via a native EventSource on /stream: `card` events for our pid
+// re-fetch (debounced — the broadcast tick is 1s, refetching 500 records
+// every tick would hammer the DB). No htmx-sse needed; EventSource sends
+// the session cookie same-origin so instructor auth just works.
+// Quality cutoff comes from the server (scorer::QUALITY_CHECK_BELOW via
+// data prop) so cards, advisory, and charts share one threshold.
+//
+// Globals (vendored, deferred): window.Chart (chart.umd.min.js),
+// window.PetiteVue (petite-vue.iife.js). This file must stay a plain script,
+// not a module: detail.html loads it with `defer` after the vendors.
+(function () {
+    "use strict";
 
-const mount = document.querySelector('[id^="chart-"]');
-if (mount) {
-    const pid = mount.dataset.pid;
-    createApp({
-        setup() {
-            const tab = ref("session"); // "session" | "all"
-            const points = ref([]);
-            const header = ref(null);
-            const notice = ref("");
+    var ZONE_COLORS = { below: "#0284c7", in: "#059669", above: "#e11d48" };
+    var ZONE_DEFAULT = "#6b7280";
+    var QUALITY_GOOD = "#059669";
+    var QUALITY_CHECK = "#d97706";
+    var RPE_COLOR = "#7c3aed";
 
-            async function load() {
-                notice.value = "";
-                const q =
-                    tab.value === "all"
+    function fmtTime(ms) {
+        try {
+            return new Date(ms).toLocaleTimeString([], {
+                hour: "2-digit",
+                minute: "2-digit",
+                second: "2-digit",
+            });
+        } catch (e) {
+            return String(ms);
+        }
+    }
+
+    function rpeDataset(data) {
+        return {
+            label: "RPE",
+            data: data,
+            type: "scatter",
+            backgroundColor: RPE_COLOR,
+            borderColor: RPE_COLOR,
+            pointRadius: 5,
+            pointStyle: "triangle",
+        };
+    }
+
+    function qualityAvg(q) {
+        if (q == null) return null;
+        var vals = [q.consistency, q.rom, q.smoothness].filter(function (v) {
+            return typeof v === "number";
+        });
+        if (!vals.length) return null;
+        return vals.reduce(function (a, b) { return a + b; }, 0) / vals.length;
+    }
+
+    // petite-vue store factory. `props` comes from the v-scope expression.
+    function HistoryChart(props) {
+        // Class instances MUST live outside the reactive scope: petite-vue
+        // deep-wraps every scope property in a Proxy, and proxying objects
+        // with internal slots (Chart.js charts, EventSources) breaks their
+        // methods ("Cannot create proxy with a non-object" / illegal
+        // invocation). Closure locals stay invisible to reactivity.
+        var chartInst = null;
+        var eventSrc = null;
+        // Zone per HR point, read by the segment-color callback at draw
+        // time. Refreshed alongside the data so in-place updates recolor.
+        var hrZonesCache = [];
+        return {
+            pid: props.pid,
+            cutoff:
+                typeof props.cutoff === "number" && isFinite(props.cutoff)
+                    ? props.cutoff
+                    : 0.6,
+            tab: "session", // "session" | "all"
+            headerCode: "",
+            frameCount: 0,
+            assignmentLine: "—",
+            zoneLine: "—",
+            notice: "",
+            esErrors: 0,
+            lastLoadAt: 0,
+            refreshTimer: null,
+
+            // Lifecycle: detail.html wires @vue:mounted="start".
+            start: function () {
+                this.load();
+                this.connect();
+            },
+            stop: function () {
+                this.disconnect();
+            },
+
+            // Open the shared instructor stream; each `card` event for our
+            // participant schedules a debounced re-fetch. Other pids,
+            // `snapshot` (full grid HTML), and `location` events are ignored.
+            connect: function () {
+                var self = this;
+                if (eventSrc || typeof window.EventSource === "undefined") return;
+                try {
+                    eventSrc = new window.EventSource("/stream");
+                } catch (e) {
+                    eventSrc = null;
+                    return;
+                }
+                self.esErrors = 0;
+                eventSrc.addEventListener("card", function (ev) {
+                    self.esErrors = 0;
+                    // Trailing quote keeps card-7 from matching card-71.
+                    if ((ev.data || "").indexOf('id="card-' + self.pid + '"') === -1) return;
+                    self.scheduleRefresh();
+                });
+                eventSrc.onerror = function () {
+                    self.esErrors = (self.esErrors || 0) + 1;
+                    // Dead session or lost auth: stop instead of reconnecting
+                    // forever (EventSource retries on its own).
+                    if (self.esErrors >= 3) self.disconnect();
+                };
+            },
+
+            disconnect: function () {
+                if (this.refreshTimer) {
+                    clearTimeout(this.refreshTimer);
+                    this.refreshTimer = null;
+                }
+                if (eventSrc) {
+                    try {
+                        eventSrc.close();
+                    } catch (e) {}
+                    eventSrc = null;
+                }
+            },
+
+            // At most one re-fetch per REFRESH_MS; a trailing call covers
+            // bursts (live tick) without dropping the newest frames.
+            scheduleRefresh: function () {
+                var self = this;
+                var REFRESH_MS = 5000;
+                var now = Date.now();
+                var elapsed = now - (self.lastLoadAt || 0);
+                if (elapsed < REFRESH_MS) {
+                    if (!self.refreshTimer) {
+                        self.refreshTimer = setTimeout(function () {
+                            self.refreshTimer = null;
+                            self.load();
+                        }, REFRESH_MS - elapsed);
+                    }
+                    return;
+                }
+                self.load();
+            },
+
+            setTab: function (t) {
+                if (this.tab === t) return;
+                this.tab = t;
+                this.load();
+            },
+
+            load: function () {
+                var self = this;
+                self.lastLoadAt = Date.now();
+                self.notice = "";
+                var q =
+                    self.tab === "all"
                         ? "?type=activity&limit=500&from=0"
                         : "?type=activity&limit=500";
-                const res = await fetch(
-                    `/api/participants/${pid}/records${q}`,
-                );
-                if (!res.ok) {
-                    notice.value = `records: HTTP ${res.status}`;
-                    points.value = [];
-                } else {
-                    const j = await res.json();
-                    points.value = (j.records || []).map((r) => ({
-                        ts: r.ts,
-                        hr: r.data.hr ?? null,
-                        zone: r.data.zone ?? null,
-                        rpe: r.data.rpe ?? null,
-                        q:
-                            r.data.quality == null
-                                ? null
-                                : (r.data.quality.consistency +
-                                      r.data.quality.rom +
-                                      r.data.quality.smoothness) /
-                                  3,
-                    }));
-                    if (points.value.length === 0) {
-                        notice.value = "No activity frames in this window.";
-                    }
-                }
-                const latest = await fetch(
-                    `/api/participants/${pid}/latest`,
-                );
-                header.value = latest.ok ? await latest.json() : null;
-                requestAnimationFrame(draw);
-            }
+                fetch("/api/participants/" + self.pid + "/records" + q)
+                    .then(function (res) {
+                        if (!res.ok) throw new Error("records: HTTP " + res.status);
+                        return res.json();
+                    })
+                    .then(function (j) {
+                        var pts = (j.records || []).map(function (r) {
+                            var d = r.data || {};
+                            return {
+                                ts: r.ts,
+                                hr: typeof d.hr === "number" ? d.hr : null,
+                                zone: typeof d.zone === "string" ? d.zone : null,
+                                rpe: typeof d.rpe === "number" ? d.rpe : null,
+                                q: qualityAvg(d.quality),
+                            };
+                        });
+                        self.frameCount = pts.length;
+                        if (!pts.length) {
+                            self.notice = "No activity frames in this window.";
+                        }
+                        return fetch("/api/participants/" + self.pid + "/latest")
+                            .then(function (lr) {
+                                if (lr.ok) return lr.json();
+                                return null;
+                            })
+                            .then(function (latest) {
+                                if (latest) {
+                                    self.headerCode = latest.code || "";
+                                    var a = latest.assignment;
+                                    self.assignmentLine =
+                                        a && a.exercise
+                                            ? a.exercise +
+                                              (a.target_reps != null
+                                                  ? " · " + a.target_reps + " reps"
+                                                  : "")
+                                            : "—";
+                                    var z = latest.zone;
+                                    self.zoneLine =
+                                        z && z.low_bpm != null && z.high_bpm != null
+                                            ? z.low_bpm + "–" + z.high_bpm + " bpm"
+                                            : "—";
+                                }
+                                self.render(pts);
+                            });
+                    })
+                    .catch(function (err) {
+                        self.notice = String((err && err.message) || err);
+                        self.render([]);
+                    });
+            },
 
-            function draw() {
-                const canvas = mount.querySelector("canvas");
+            render: function (pts) {
+                var canvas = document.querySelector(
+                    "#chart-" + this.pid + " canvas"
+                );
                 if (!canvas) return;
-                const W = (canvas.width = mount.clientWidth || 640);
-                const H = (canvas.height = 220);
-                const ctx = canvas.getContext("2d");
-                ctx.clearRect(0, 0, W, H);
-                const pts = points.value.filter((p) => p.hr != null);
-                if (pts.length === 0) return;
-                const t0 = pts[0].ts;
-                const t1 = pts[pts.length - 1].ts || t0 + 1;
-                const hrs = pts.map((p) => p.hr);
-                const lo = Math.min(...hrs) - 5;
-                const hi = Math.max(...hrs) + 5;
-                const X = (t) => ((t - t0) / (t1 - t0 || 1)) * (W - 8) + 4;
-                const Y = (h) => H - 12 - ((h - lo) / (hi - lo || 1)) * (H - 30);
-                const zoneColor = { below: "#0284c7", in: "#059669", above: "#e11d48" };
-                // quality band (bottom strip, green->amber by value)
-                pts.forEach((p) => {
-                    if (p.q == null) return;
-                    ctx.fillStyle = p.q >= 0.6 ? "#a7f3d0" : "#fde68a";
-                    ctx.fillRect(X(p.ts) - 1, H - 10, 3, 8);
-                });
-                // HR polyline, segmented by zone color
-                ctx.lineWidth = 2;
-                for (let i = 1; i < pts.length; i++) {
-                    ctx.strokeStyle = zoneColor[pts[i].zone] || "#6b7280";
-                    ctx.beginPath();
-                    ctx.moveTo(X(pts[i - 1].ts), Y(pts[i - 1].hr));
-                    ctx.lineTo(X(pts[i].ts), Y(pts[i].hr));
-                    ctx.stroke();
+                if (typeof window.Chart === "undefined") {
+                    this.notice =
+                        "Chart.js failed to load (re-run scripts/vendor.sh).";
+                    return;
                 }
-                // RPE markers
-                ctx.fillStyle = "#7c3aed";
-                pts.forEach((p) => {
-                    if (p.rpe == null) return;
-                    ctx.beginPath();
-                    ctx.arc(X(p.ts), Y(p.hr) - 8, 4, 0, 7);
-                    ctx.fill();
-                    ctx.fillText(`RPE ${p.rpe}`, X(p.ts) + 6, Y(p.hr) - 6);
+                var hr = pts.filter(function (p) { return p.hr != null; });
+                if (!hr.length) return;
+
+                var self = this;
+                hrZonesCache = hr.map(function (p) { return p.zone; });
+                var hrData = hr.map(function (p) { return { x: p.ts, y: p.hr }; });
+                var qData = pts
+                    .filter(function (p) { return p.q != null; })
+                    .map(function (p) { return { x: p.ts, y: p.q }; });
+                var rpeData = hr
+                    .filter(function (p) { return p.rpe != null; })
+                    .map(function (p) { return { x: p.ts, y: p.hr, rpe: p.rpe }; });
+
+                // Live refresh: patch data in place with animations off, so
+                // new points snap in instead of replaying the full draw-in
+                // animation every 5s. Only the first paint animates.
+                if (chartInst) {
+                    chartInst.data.datasets[0].data = hrData;
+                    chartInst.data.datasets[1].data = qData;
+                    var hasRpe = !!chartInst.data.datasets[2];
+                    if (rpeData.length && !hasRpe) {
+                        chartInst.data.datasets.push(rpeDataset(rpeData));
+                    } else if (rpeData.length && hasRpe) {
+                        chartInst.data.datasets[2].data = rpeData;
+                    } else if (!rpeData.length && hasRpe) {
+                        chartInst.data.datasets.splice(2, 1);
+                    }
+                    chartInst.update("none");
+                    return;
+                }
+
+                var datasets = [
+                    {
+                        label: "HR (bpm)",
+                        data: hrData,
+                        borderWidth: 2,
+                        tension: 0.15,
+                        pointRadius: 0,
+                        borderColor: ZONE_DEFAULT,
+                        segment: {
+                            borderColor: function (c) {
+                                var z = hrZonesCache[c.p1DataIndex];
+                                return ZONE_COLORS[z] || ZONE_DEFAULT;
+                            },
+                        },
+                    },
+                    {
+                        label: "Quality (0–1)",
+                        data: qData,
+                        yAxisID: "y1",
+                        type: "line",
+                        borderWidth: 1.5,
+                        tension: 0.15,
+                        pointRadius: 2,
+                        borderColor: "#a16207",
+                        pointBackgroundColor: function (c) {
+                            var y = c.raw && c.raw.y;
+                            return y != null && y >= self.cutoff
+                                ? QUALITY_GOOD
+                                : QUALITY_CHECK;
+                        },
+                    },
+                ];
+                if (rpeData.length) {
+                    datasets.push(rpeDataset(rpeData));
+                }
+
+                chartInst = new window.Chart(canvas, {
+                    type: "line",
+                    data: { datasets: datasets },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        interaction: { mode: "index", intersect: false },
+                        plugins: {
+                            legend: { display: true },
+                            tooltip: {
+                                callbacks: {
+                                    title: function (items) {
+                                        if (!items.length) return "";
+                                        return fmtTime(items[0].parsed.x);
+                                    },
+                                    label: function (item) {
+                                        if (item.dataset.label === "RPE") {
+                                            return "RPE " + item.raw.rpe;
+                                        }
+                                        if (item.dataset.yAxisID === "y1") {
+                                            var qv = item.parsed.y;
+                                            var mark =
+                                                qv >= self.cutoff
+                                                    ? "✓ good"
+                                                    : "! check";
+                                            return (
+                                                "Quality " + mark + " (" + qv.toFixed(2) + ")"
+                                            );
+                                        }
+                                        return "HR " + item.parsed.y + " bpm";
+                                    },
+                                },
+                            },
+                        },
+                        scales: {
+                            x: {
+                                type: "linear",
+                                title: { display: true, text: "time" },
+                                ticks: {
+                                    autoSkip: true,
+                                    maxTicksLimit: 6,
+                                    callback: function (v) { return fmtTime(v); },
+                                },
+                            },
+                            y: { title: { display: true, text: "bpm" } },
+                            y1: {
+                                min: 0,
+                                max: 1,
+                                position: "right",
+                                grid: { drawOnChartArea: false },
+                                title: { display: true, text: "quality" },
+                            },
+                        },
+                    },
                 });
-                ctx.fillStyle = "#374151";
-                ctx.fillText(`${lo}`, 4, H - 14);
-                ctx.fillText(`${hi}`, 4, 12);
-            }
+            },
+        };
+    }
 
-            watch(tab, load);
-            onMounted(() => {
-                load();
-                window.addEventListener("resize", draw);
-            });
-
-            return { tab, points, header, notice };
-        },
-        template: `
-            <div>
-                <div>
-                    <button class="btn btn-ghost" @click="tab='session'" :disabled="tab==='session'">This session</button>
-                    <button class="btn btn-ghost" @click="tab='all'" :disabled="tab==='all'">Across sessions</button>
-                    <span v-if="header"> · {{ header.code }} · {{ points.length }} frames</span>
-                </div>
-                <p v-if="notice">{{ notice }}</p>
-                <canvas></canvas>
-            </div>`,
-    }).mount(mount);
-}
+    // Expose the factory for the v-scope expression, then mount.
+    window.HistoryChart = HistoryChart;
+    function boot() {
+        if (!window.PetiteVue || !window.PetiteVue.createApp) return;
+        window.PetiteVue.createApp({ HistoryChart: HistoryChart }).mount();
+    }
+    if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", boot);
+    } else {
+        boot();
+    }
+})();

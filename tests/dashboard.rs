@@ -163,7 +163,8 @@ async fn static_assets_are_served() {
         "/static/vendor/tailwind-browser.js",
         "/static/vendor/htmx.min.js",
         "/static/vendor/htmx-ext-sse.js",
-        "/static/vendor/vue.esm-browser.js",
+        "/static/vendor/petite-vue.iife.js",
+        "/static/vendor/chart.umd.min.js",
         "/static/chart.js",
     ] {
         let res = c.get(format!("http://{addr}{path}")).send().await.unwrap();
@@ -214,7 +215,10 @@ async fn grid_needs_instructor_and_shows_live() {
     let pool = pool().await;
     let addr = serve(pool.clone()).await;
     let c = client();
-    assert_eq!(c.get(format!("http://{addr}/")).send().await.unwrap().status(), 401);
+    // Logged-out browsers bounce to the login form instead of a JSON 401.
+    let res = c.get(format!("http://{addr}/")).send().await.unwrap();
+    assert_eq!(res.status(), 303);
+    assert_eq!(res.headers().get("location").unwrap(), "/login");
     staff(&pool, "dash-vol-01", "volunteer").await;
     staff(&pool, "dash-coach-01", "instructor").await;
     let vol = cookie_for(&addr, "dash-vol-01").await;

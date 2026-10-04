@@ -37,7 +37,7 @@ Deployment: Caddy (HTTP/2, TLS, WS upgrade) → server → PG. No Redis, no mult
 | Broadcaster | `broadcaster.rs` | 1s `interval` with `MissedTickBehavior::Skip`; drain dirty, coalesce to newest, `broadcast::channel` one msg/change; empty tick silent |
 | `ConnRegistry` | `commands.rs` | `HashMap<DeviceId, WsSink>`; one-conn-per-device (new closes old 4409); `cmd_id` counter; WS push or BLE-queue fallback |
 | SSE handlers | `routes/stream.rs`, `routes/volunteer.rs` | snapshot on connect, then forward broadcast; lagged receiver → fresh snapshot; keepalive comment 15–30s |
-| Auth | `auth/` | argon2 passwords, opaque tokens (hash-only store, `web` 12h cookie / `app` 30d bearer), role guard middleware, Turnstile `siteverify` via `cf-turnstile` |
+| Auth | `auth/` | argon2 passwords, opaque tokens (hash-only store, `web` 12h cookie / `app` 30d bearer), role guard middleware, Turnstile `siteverify` via `reqwest` |
 | Advisory/Export | `advisory.rs`, `export.rs` | rules over `records`+`assignments`; JSON/CSV dump |
 
 ## 3. Crate / Module Map
@@ -234,9 +234,9 @@ CREATE INDEX records_device_boot_seq ON records (device_id, boot_id, seq DESC);
 ## 6. Frontend Architecture
 
 - Rendering: Askama server HTML; htmx + SSE extension swaps `card` fragments by element id; Tailwind utilities for all styling (`app.css` built offline, no runtime CDN CSS).
-- Islands: Vue mounted outside any `hx-swap` target (or `hx-preserve` + stable id), fed by `/api/participants/{id}/records|latest` JSON.
+- Islands: petite-vue + Chart.js mounted outside any `hx-swap` target (or `hx-preserve` + stable id), fed by `/api/participants/{id}/records|latest` JSON.
 - Login pages embed Turnstile widget; token submitted with form/JSON.
-- Static served by axum `ServeDir` at `/static/*`, including vendored `/static/vendor/{htmx.min.js,htmx-ext-sse.js,vue.esm-browser.js,tailwind-browser.js}` (pinned via `scripts/vendor.sh`) — no runtime CDN, offline-demo safe. Caddy handles HTTP/2 + TLS (avoids SSE per-origin cap issues).
+- Static served by axum `ServeDir` at `/static/*`, including vendored `/static/vendor/{htmx.min.js,htmx-ext-sse.js,petite-vue.iife.js,chart.umd.min.js,tailwind-browser.js}` (pinned via `scripts/vendor.sh`) — no runtime CDN, offline-demo safe. Caddy handles HTTP/2 + TLS (avoids SSE per-origin cap issues).
 
 ## 7. Cross-Cutting
 

@@ -1,6 +1,8 @@
 use crate::error::AppError;
 use crate::ingest;
-use crate::protocol::{validate, Command as WireCommand, DeviceMessage, FramesPacket};
+use crate::protocol::{
+    validate, Command as WireCommand, DeviceMessage, FramesPacket, ServerMessage,
+};
 use crate::routes::{bearer_token, sha256_hex};
 use crate::state::{now_ms, AppState};
 use axum::body::Bytes;
@@ -78,6 +80,12 @@ pub async fn ingest(
         crate::live::record_packet(&state.pool, &state.live, pid, &packet).await;
     }
     // Over-zone cue pushes immediately, without waiting on the display tick.
+    // When the band has no live WS (BLE-via-app relay case) the dispatch
+    // queues; draining below then piggybacks it plus any earlier queued
+    // assign/zone commands onto this ack so the app can write them to the
+    // BLE `command` characteristic in one round trip (Protocol §5-§6.2).
+    // WS-live bands already got the cue on their socket, so their queue is
+    // empty and `commands` is `[]` (old receivers ignore the field per §1).
     if packet.frames.iter().any(|f| {
         f.activity.as_ref().and_then(|a| a.zone.as_deref()) == Some("above")
     }) {
@@ -88,10 +96,23 @@ pub async fn ingest(
             },
         );
     }
+    let commands: Vec<serde_json::Value> = state
+        .registry
+        .take_pending(device_id)
+        .into_iter()
+        .map(|p| {
+            serde_json::to_value(&ServerMessage::Command {
+                cmd_id: p.cmd_id,
+                cmd: p.cmd,
+            })
+            .unwrap_or(serde_json::Value::Null)
+        })
+        .collect();
     Ok(Json(serde_json::json!({
         "type": "ack",
         "boot_id": packet.boot_id,
         "acked_seq": out.max_seq,
         "server_time": now,
+        "commands": commands,
     })))
 }

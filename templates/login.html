@@ -7,7 +7,7 @@
         <title>Login — Azrust</title>
         {% if turnstile_enabled %}
         <script
-            src="https://challenges.cloudflare.com/turnstile/v0/api.js"
+            src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=onloadTurnstileCallback"
             async
             defer
         ></script>
@@ -37,23 +37,111 @@
                         required
                 /></label>
                 {% if turnstile_enabled %}
-                <div class="cf-turnstile" data-sitekey="{{ sitekey }}"></div>
+                <div
+                    id="cf-turnstile-widget"
+                    data-sitekey="{{ sitekey }}"
+                    data-action="login"
+                ></div>
                 <input type="hidden" name="turnstile_token" id="ts-token" />{%
                 endif %}<button type="submit" class="btn btn-primary w-full">Log in</button>
             </form>
             {% if turnstile_enabled %}
             <script>
-                document
-                    .getElementById("login-form")
-                    .addEventListener("submit", function () {
-                        var el = document.querySelector(
-                            "[name=cf-turnstile-response]",
-                        );
-                        if (el) {
-                            document.getElementById("ts-token").value =
-                                el.value;
+                // Explicit Turnstile render: tokens are single-use, so retain
+                // this surface's widget ID and reset it after each attempt
+                // before allowing a retry.
+                var tsWidgetId = null;
+                function renderTurnstileWidget() {
+                    var el = document.getElementById("cf-turnstile-widget");
+                    if (!el || !window.turnstile) return;
+                    if (tsWidgetId !== null) {
+                        try {
+                            window.turnstile.remove(tsWidgetId);
+                        } catch (e) {}
+                        tsWidgetId = null;
+                    }
+                    el.innerHTML = "";
+                    tsWidgetId = window.turnstile.render(el, {
+                        sitekey: el.getAttribute("data-sitekey"),
+                        action: el.getAttribute("data-action") || "login",
+                        callback: function (token) {
+                            var h = document.getElementById("ts-token");
+                            if (h) h.value = token;
+                        },
+                        "expired-callback": function () {
+                            var h = document.getElementById("ts-token");
+                            if (h) h.value = "";
+                        },
+                        "error-callback": function () {
+                            var h = document.getElementById("ts-token");
+                            if (h) h.value = "";
+                        },
+                    });
+                }
+                function onloadTurnstileCallback() {
+                    renderTurnstileWidget();
+                }
+                function currentTurnstileToken() {
+                    var hidden = document.getElementById("ts-token");
+                    if (hidden && hidden.value) return hidden.value;
+                    var el = document.querySelector(
+                        "[name=cf-turnstile-response]",
+                    );
+                    return el && el.value ? el.value : "";
+                }
+                function resetTurnstileWidget() {
+                    var h = document.getElementById("ts-token");
+                    if (h) h.value = "";
+                    if (tsWidgetId !== null && window.turnstile) {
+                        try {
+                            window.turnstile.reset(tsWidgetId);
+                        } catch (e) {}
+                    }
+                }
+                (function () {
+                    var form = document.getElementById("login-form");
+                    if (!form) return;
+                    // Copy the Turnstile token into the hidden input on plain
+                    // submit (non-JS/htmx fallback path). Page navigates away,
+                    // so no reset is needed — the token is redeemed once.
+                    form.addEventListener("submit", function () {
+                        var t = currentTurnstileToken();
+                        if (t) {
+                            document.getElementById("ts-token").value = t;
                         }
                     });
+                    // htmx serializes the form before `submit` listeners run,
+                    // so inject the token via `htmx:configRequest`, which htmx
+                    // fires after serialization but before the XHR is sent.
+                    // Without this the POST goes out with an empty token and
+                    // the server rejects it with "Turnstile verification failed".
+                    form.addEventListener("htmx:configRequest", function (e) {
+                        var t = currentTurnstileToken();
+                        if (t) {
+                            e.detail.parameters["turnstile_token"] = t;
+                        }
+                    });
+                    // Single-use token: reset after the request completes so a
+                    // retry gets a fresh token.
+                    form.addEventListener("htmx:afterRequest", function () {
+                        resetTurnstileWidget();
+                    });
+                })();
+                // After an htmx error swap, the widget node is replaced — the
+                // Turnstile script won't auto-render it, so render explicitly.
+                document.addEventListener("htmx:afterSwap", function () {
+                    tsWidgetId = null;
+                    renderTurnstileWidget();
+                    var form = document.getElementById("login-form");
+                    if (form) {
+                        form.addEventListener("htmx:configRequest", function (e) {
+                            var t = currentTurnstileToken();
+                            if (t) {
+                                e.detail.parameters["turnstile_token"] = t;
+                            }
+                        });
+                    }
+                });
             </script>
             {% endif %}
         </main>

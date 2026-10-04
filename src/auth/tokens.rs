@@ -29,6 +29,7 @@ pub struct Authed {
     pub user_id: i64,
     pub username: String,
     pub role: String,
+    pub kind: String,
 }
 
 /// Returns (plaintext token, hex sha256 for storage).
@@ -62,9 +63,11 @@ pub async fn create(
 }
 
 /// Resolve a token hash to its user; expired tokens do not resolve.
+/// Callers must check `kind` (`web` vs `app`) and `role` — lookup alone
+/// does not enforce them (API spec §8 matrix).
 pub async fn lookup(pool: &sqlx::PgPool, hash: &str) -> Result<Option<Authed>, sqlx::Error> {
-    sqlx::query_as::<_, (i64, String, String)>(
-        "SELECT u.id, u.username, u.role FROM auth_tokens t
+    sqlx::query_as::<_, (i64, String, String, String)>(
+        "SELECT u.id, u.username, u.role, t.kind FROM auth_tokens t
          JOIN users u ON u.id = t.user_id
          WHERE t.token_hash = $1 AND t.expires_at > now()",
     )
@@ -72,10 +75,11 @@ pub async fn lookup(pool: &sqlx::PgPool, hash: &str) -> Result<Option<Authed>, s
     .fetch_optional(pool)
     .await
     .map(|opt| {
-        opt.map(|(user_id, username, role)| Authed {
+        opt.map(|(user_id, username, role, kind)| Authed {
             user_id,
             username,
             role,
+            kind,
         })
     })
 }

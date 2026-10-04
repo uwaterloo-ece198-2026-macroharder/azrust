@@ -11,13 +11,51 @@ use crate::routes::pages::{sitekey, LoginTemplate};
 use crate::routes::{bearer_token, sha256_hex};
 use crate::state::AppState;
 
+/// Rate-limit key per Backend §7: IP + username. The IP comes from
+/// `X-Forwarded-For` when behind Caddy (production) and falls back to
+/// username-only for direct connects and `oneshot` unit tests.
+fn auth_limit_key(username: &str, headers: &HeaderMap) -> i64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    if let Some(ip) = headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+    {
+        ip.trim().hash(&mut h);
+    }
+    username.hash(&mut h);
+    h.finish() as i64
+}
+
 const SESSION_COOKIE: &str = "session";
 const WEB_MAX_AGE: i64 = 12 * 3600;
+
+/// Stable Turnstile actions per protected surface (1–32 chars, `[A-Za-z0-9_-]`).
+/// The browser widget's `data-action` and the phone app's Turnstile call must
+/// send the matching value; siteverify's `action` is compared exactly.
+const LOGIN_ACTION: &str = "login";
+const REGISTER_ACTION: &str = "register";
+const APP_LOGIN_ACTION: &str = "app-login";
+
+/// Client IP for siteverify `remoteip`: first `X-Forwarded-For` entry when
+/// behind Caddy, else `None` (direct connects / unit tests).
+fn client_ip(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
 
 #[derive(Deserialize)]
 pub struct LoginForm {
     username: String,
     password: String,
+    // Canonical browser field is `cf-turnstile-response` (auto-inserted by
+    // the widget); `turnstile_token` is the htmx/JSON alias used by this app.
+    #[serde(default, alias = "cf-turnstile-response")]
     turnstile_token: Option<String>,
 }
 
@@ -25,13 +63,20 @@ pub struct LoginForm {
 pub struct AuthBody {
     username: String,
     password: String,
+    #[serde(default, alias = "cf-turnstile-response")]
     turnstile_token: Option<String>,
 }
 
-async fn check_turnstile(state: &AppState, token: Option<&str>) -> Result<(), AppError> {
+async fn check_turnstile(
+    state: &AppState,
+    token: Option<&str>,
+    expected_action: &str,
+    headers: &HeaderMap,
+) -> Result<(), AppError> {
+    let ip = client_ip(headers);
     state
         .turnstile
-        .verify(token.unwrap_or(""))
+        .verify(token.unwrap_or(""), expected_action, ip.as_deref())
         .await
         .map_err(AppError::BadRequest)
 }
@@ -88,19 +133,14 @@ pub async fn login(
     headers: HeaderMap,
     Form(f): Form<LoginForm>,
 ) -> Result<Response, AppError> {
-    // Rate-limit staff login per username (spec: IP+username; the router is
-    // served without ConnectInfo in v1, so username is the available key).
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    f.username.hash(&mut h);
-    if !state.limiter.check(h.finish() as i64) {
+    if !state.limiter.check(auth_limit_key(&f.username, &headers)) {
         return Ok(login_error(
             "Too many attempts — wait a moment",
             StatusCode::TOO_MANY_REQUESTS,
             state.turnstile.is_enabled(),
         ));
     }
-    if let Err(_) = check_turnstile(&state, f.turnstile_token.as_deref()).await {
+    if let Err(_) = check_turnstile(&state, f.turnstile_token.as_deref(), LOGIN_ACTION, &headers).await {
         return Ok(login_error(
             "Turnstile verification failed",
             StatusCode::BAD_REQUEST,
@@ -172,9 +212,15 @@ pub async fn logout(
 /// Participant registration: user + pseudonymous participant + app token.
 pub async fn register(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(b): Json<AuthBody>,
 ) -> Result<Response, AppError> {
-    check_turnstile(&state, b.turnstile_token.as_deref()).await?;
+    if !state.limiter.check(auth_limit_key(&b.username, &headers)) {
+        return Err(AppError::RateLimited(
+            "too many attempts — wait a moment".to_string(),
+        ));
+    }
+    check_turnstile(&state, b.turnstile_token.as_deref(), REGISTER_ACTION, &headers).await?;
     if b.username.trim().is_empty() || b.password.is_empty() {
         return Err(AppError::BadRequest("username and password required".to_string()));
     }
@@ -247,9 +293,15 @@ pub async fn register(
 /// Participant app login.
 pub async fn app_login(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(b): Json<AuthBody>,
 ) -> Result<Response, AppError> {
-    check_turnstile(&state, b.turnstile_token.as_deref()).await?;
+    if !state.limiter.check(auth_limit_key(&b.username, &headers)) {
+        return Err(AppError::RateLimited(
+            "too many attempts — wait a moment".to_string(),
+        ));
+    }
+    check_turnstile(&state, b.turnstile_token.as_deref(), APP_LOGIN_ACTION, &headers).await?;
     let row: Option<(i64, String)> =
         sqlx::query_as("SELECT id, password_hash FROM users WHERE username = $1")
             .bind(&b.username)
@@ -285,9 +337,10 @@ pub async fn app_logout(
     let found = tokens::lookup(&state.pool, &hash)
         .await
         .map_err(|e| AppError::Internal(e.to_string()))?;
-    let Some(_) = found else {
-        return Err(AppError::Unauthorized("unknown token".to_string()));
-    };
+    match found {
+        Some(a) if a.kind == "app" => (),
+        _ => return Err(AppError::Unauthorized("unknown token".to_string())),
+    }
     tokens::revoke(&state.pool, &hash)
         .await
         .map_err(|e| AppError::Internal(e.to_string()))?;

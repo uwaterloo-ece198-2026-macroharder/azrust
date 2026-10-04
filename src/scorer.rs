@@ -1,6 +1,9 @@
 /// Advisory attention score (ARCHITECTURE §4, Backend §2).
-/// Default weights; exact tuning is TBD. Battery is never ranked
-/// (low battery is a badge/flag only).
+/// Shared quality default: below this average the card shows `! check`,
+/// the scorer adds attention, and advisory flags quality. Exact tuning is
+/// still TBD, but every consumer uses this one constant (was 0.5 vs 0.6).
+/// Battery is never ranked (low battery is a badge/flag only).
+pub const QUALITY_CHECK_BELOW: f64 = 0.6;
 pub struct Input<'a> {
     pub zone: Option<&'a str>,
     pub has_hr: bool,
@@ -61,7 +64,7 @@ pub fn score(i: &Input) -> f32 {
     if !i.has_hr {
         s += 0.2;
     }
-    if i.quality_avg.is_some_and(|q| q < 0.5) {
+    if i.quality_avg.is_some_and(|q| q < QUALITY_CHECK_BELOW) {
         s += 0.2;
     }
     if i.stale_secs >= STALE_AFTER_SECS {
@@ -84,7 +87,7 @@ pub fn reasons(i: &Input) -> Vec<&'static str> {
     if !i.has_hr {
         r.push("weak signal");
     }
-    if i.quality_avg.is_some_and(|q| q < 0.5) {
+    if i.quality_avg.is_some_and(|q| q < QUALITY_CHECK_BELOW) {
         r.push("check form");
     }
     if i.stale_secs >= STALE_AFTER_SECS {
