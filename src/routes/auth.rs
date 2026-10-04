@@ -53,18 +53,33 @@ fn client_ip(headers: &HeaderMap) -> Option<String> {
 pub struct LoginForm {
     username: String,
     password: String,
-    // Canonical browser field is `cf-turnstile-response` (auto-inserted by
-    // the widget); `turnstile_token` is the htmx/JSON alias used by this app.
-    #[serde(default, alias = "cf-turnstile-response")]
+    // The widget auto-inserts `cf-turnstile-response` into the form; our
+    // hidden input / htmx params carry `turnstile_token`. They must be
+    // separate fields (a serde `alias` would 422 on duplicate when both
+    // are present) — `token()` prefers the first non-empty one.
+    #[serde(default)]
     turnstile_token: Option<String>,
+    #[serde(default, rename = "cf-turnstile-response")]
+    cf_turnstile_response: Option<String>,
 }
 
 #[derive(Deserialize)]
 pub struct AuthBody {
     username: String,
     password: String,
-    #[serde(default, alias = "cf-turnstile-response")]
+    #[serde(default)]
     turnstile_token: Option<String>,
+    #[serde(default, rename = "cf-turnstile-response")]
+    cf_turnstile_response: Option<String>,
+}
+
+/// First non-empty Turnstile token from either field name.
+fn form_token<'a>(turnstile_token: Option<&'a str>, cf_response: Option<&'a str>) -> Option<&'a str> {
+    turnstile_token
+        .filter(|s| !s.is_empty())
+        .or_else(|| cf_response.filter(|s| !s.is_empty()))
+        .or(turnstile_token)
+        .or(cf_response)
 }
 
 async fn check_turnstile(
@@ -81,10 +96,42 @@ async fn check_turnstile(
         .map_err(AppError::BadRequest)
 }
 
-fn set_session_cookie(token: &str, max_age: i64) -> String {
-    format!(
-        "{SESSION_COOKIE}={token}; HttpOnly; Path=/; Max-Age={max_age}; SameSite=Lax; Secure"
-    )
+fn set_session_cookie(token: &str, max_age: i64, secure: bool) -> String {
+    // `Secure` only when the client used https (Caddy sets
+    // `X-Forwarded-Proto`). An unconditional `Secure` makes plain-http
+    // logins loop back to /login: the browser drops the cookie on write
+    // (non-localhost http), so every later page 303s to login.
+    if secure {
+        format!(
+            "{SESSION_COOKIE}={token}; HttpOnly; Path=/; Max-Age={max_age}; SameSite=Lax; Secure"
+        )
+    } else {
+        format!("{SESSION_COOKIE}={token}; HttpOnly; Path=/; Max-Age={max_age}; SameSite=Lax")
+    }
+}
+
+fn clear_session_cookie(secure: bool) -> &'static str {
+    // Must match the `Secure` attribute the cookie was set with, or the
+    // browser keeps the old session on https.
+    if secure {
+        "session=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax; Secure"
+    } else {
+        "session=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax"
+    }
+}
+
+/// Whether the session cookie gets `Secure`: true when the original client
+/// request was https. Override with `SECURE_COOKIES=1/0` if the proxy setup
+/// differs from the default (Caddy `reverse_proxy` sets `X-Forwarded-Proto`).
+fn cookie_secure(headers: &HeaderMap) -> bool {
+    if let Ok(v) = std::env::var("SECURE_COOKIES") {
+        return v == "1" || v.eq_ignore_ascii_case("true");
+    }
+    headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .is_some_and(|proto| proto.trim().eq_ignore_ascii_case("https"))
 }
 
 /// Failed browser login re-renders the login page with an error banner.
@@ -140,7 +187,7 @@ pub async fn login(
             state.turnstile.is_enabled(),
         ));
     }
-    if let Err(_) = check_turnstile(&state, f.turnstile_token.as_deref(), LOGIN_ACTION, &headers).await {
+    if let Err(_) = check_turnstile(&state, form_token(f.turnstile_token.as_deref(), f.cf_turnstile_response.as_deref()), LOGIN_ACTION, &headers).await {
         return Ok(login_error(
             "Turnstile verification failed",
             StatusCode::BAD_REQUEST,
@@ -185,7 +232,7 @@ pub async fn login(
         .await
         .map_err(|e| AppError::Internal(e.to_string()))?;
     let dest = if role == "volunteer" { "/volunteer" } else { "/" };
-    login_redirect(&headers, dest, &set_session_cookie(&plain, WEB_MAX_AGE))
+    login_redirect(&headers, dest, &set_session_cookie(&plain, WEB_MAX_AGE, cookie_secure(&headers)))
 }
 
 /// Staff logout: revoke the session cookie, clear it, redirect to login.
@@ -202,7 +249,7 @@ pub async fn logout(
         StatusCode::SEE_OTHER,
         [
             (LOCATION, "/login"),
-            (SET_COOKIE, "session=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax"),
+            (SET_COOKIE, clear_session_cookie(cookie_secure(&headers))),
         ],
         "",
     )
@@ -220,7 +267,7 @@ pub async fn register(
             "too many attempts — wait a moment".to_string(),
         ));
     }
-    check_turnstile(&state, b.turnstile_token.as_deref(), REGISTER_ACTION, &headers).await?;
+    check_turnstile(&state, form_token(b.turnstile_token.as_deref(), b.cf_turnstile_response.as_deref()), REGISTER_ACTION, &headers).await?;
     if b.username.trim().is_empty() || b.password.is_empty() {
         return Err(AppError::BadRequest("username and password required".to_string()));
     }
@@ -301,7 +348,7 @@ pub async fn app_login(
             "too many attempts — wait a moment".to_string(),
         ));
     }
-    check_turnstile(&state, b.turnstile_token.as_deref(), APP_LOGIN_ACTION, &headers).await?;
+    check_turnstile(&state, form_token(b.turnstile_token.as_deref(), b.cf_turnstile_response.as_deref()), APP_LOGIN_ACTION, &headers).await?;
     let row: Option<(i64, String)> =
         sqlx::query_as("SELECT id, password_hash FROM users WHERE username = $1")
             .bind(&b.username)
