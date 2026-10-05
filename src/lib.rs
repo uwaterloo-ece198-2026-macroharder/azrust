@@ -1,3 +1,4 @@
+pub mod assets;
 pub mod auth;
 pub mod broadcaster;
 pub mod commands;

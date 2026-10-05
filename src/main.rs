@@ -13,6 +13,9 @@ async fn main() {
     // Missing file is fine (env / shell exports still work).
     dotenvy::dotenv().ok();
 
+    // Resolve browser-asset URLs (local vendor vs pinned CDN) before serving.
+    ece198_macroharder_azrust::assets::init();
+
     // Default to `info` for this crate when `RUST_LOG` is unset: with a bare
     // `from_default_env` an unset var silences everything and auth failures
     // become undebuggable. Operators can still override via `RUST_LOG`.
@@ -75,6 +78,7 @@ async fn main() {
         port = %port,
         db = %db_display(&db_url),
         static_dir = "static",
+        assets = %ece198_macroharder_azrust::assets::describe(),
         turnstile_enabled = app_state.turnstile.is_enabled(),
         offline_demo = env::var("OFFLINE_DEMO").as_deref() == Ok("1"),
         "server setup complete",

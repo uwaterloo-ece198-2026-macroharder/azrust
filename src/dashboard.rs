@@ -297,12 +297,21 @@ pub async fn ranked_list(pool: &sqlx::PgPool, live: &crate::live::LiveState) -> 
 /// the shared templates/_header.html partial (single source of truth with
 /// the Askama pages, embedded at compile time).
 pub fn page_shell(title: &str, body: &str) -> String {
+    // `_tw.html` is an Askama partial whose asset URLs render via
+    // `crate::assets::*()` calls; this shell embeds it raw, so substitute
+    // the tailwind URL here. `debug_assert`/test below guards the marker.
+    const TAILWIND_MARKER: &str = "{{ crate::assets::tailwind() }}";
     const TW_HEAD: &str = include_str!("../templates/_tw.html");
     const APP_HEADER: &str = include_str!("../templates/_header.html");
+    debug_assert!(
+        TW_HEAD.contains(TAILWIND_MARKER),
+        "page_shell tailwind marker out of sync with templates/_tw.html"
+    );
+    let tw_head = TW_HEAD.replace(TAILWIND_MARKER, crate::assets::tailwind());
     format!(
         "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"/>\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"/>\
-         {TW_HEAD}\
+         {tw_head}\
          <title>{title}</title></head>\
          <body>{APP_HEADER}<main class=\"max-w-3xl mx-auto p-4\">{body}</main></body></html>"
     )
@@ -365,4 +374,19 @@ pub fn render_vol_detail(e: &RankedEntry) -> String {
 
 pub(crate) fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_shell_resolves_asset_urls() {
+        let html = page_shell("t", "<p>hi</p>");
+        assert!(!html.contains("{{"), "unrendered template marker in page_shell");
+        assert!(
+            html.contains(crate::assets::tailwind()),
+            "page_shell embeds the resolved tailwind URL"
+        );
+    }
 }

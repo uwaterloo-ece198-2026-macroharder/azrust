@@ -1,7 +1,12 @@
 #!/bin/sh
-# Vendor pinned browser JS into static/vendor/ (Dashboard Design: no runtime
-# CDN, offline-demo safe). Re-run to refresh; the server serves /static/*
+# Vendor pinned browser JS into static/vendor/ (offline mode: OFFLINE_DEMO=1
+# serves these; otherwise the pinned jsDelivr URLs in src/assets.rs are used).
+# Re-run to refresh; the server serves /static/*
 # directly, so checked-in copies keep `cargo run` working with no network.
+#
+# Versions are pinned here AND in src/assets.rs (HTMX_VER, SSE_VER,
+# PETITE_VUE_VER, CHARTJS_VER, TW_VER). Keep both in sync: a skew means
+# online and offline render different library bytes.
 #
 # Versions are pinned here. htmx-ext-sse upstream ships as `sse.js`; we save
 # it as htmx-ext-sse.js to match the template/docs filename.

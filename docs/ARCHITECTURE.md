@@ -236,7 +236,7 @@ CREATE INDEX records_device_boot_seq ON records (device_id, boot_id, seq DESC);
 - Rendering: Askama server HTML; htmx + SSE extension swaps `card` fragments by element id; Tailwind utilities for all styling (`app.css` built offline, no runtime CDN CSS).
 - Islands: petite-vue + Chart.js mounted outside any `hx-swap` target (or `hx-preserve` + stable id), fed by `/api/participants/{id}/records|latest` JSON.
 - Login pages embed Turnstile widget; token submitted with form/JSON.
-- Static served by axum `ServeDir` at `/static/*`, including vendored `/static/vendor/{htmx.min.js,htmx-ext-sse.js,petite-vue.iife.js,chart.umd.min.js,tailwind-browser.js}` (pinned via `scripts/vendor.sh`) — no runtime CDN, offline-demo safe. Caddy handles HTTP/2 + TLS (avoids SSE per-origin cap issues).
+- Static served by axum `ServeDir` at `/static/*`, including vendored `/static/vendor/{htmx.min.js,htmx-ext-sse.js,petite-vue.iife.js,chart.umd.min.js,tailwind-browser.js}` (pinned via `scripts/vendor.sh`). Browser JS loads from pinned jsDelivr URLs when online, vendored files when `OFFLINE_DEMO=1` (`src/assets.rs`; versions kept in sync with `vendor.sh`). Caddy handles HTTP/2 + TLS (avoids SSE per-origin cap issues).
 
 ## 7. Cross-Cutting
 

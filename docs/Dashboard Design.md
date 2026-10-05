@@ -24,7 +24,7 @@ templates/
   admin_*.html       # participants/devices/staff tables + create forms (fragment responses)
 ```
 
-Base head (vendored — no CDN, offline-demo safe; shared partial `templates/_tw.html`):
+Base head (vendored files when `OFFLINE_DEMO=1`, pinned CDN otherwise — URLs resolved in `src/assets.rs`; shared partial `templates/_tw.html`):
 ```html
 <script src="/static/vendor/tailwind-browser.js"></script>
 <style type="text/tailwindcss"> ... app classes via @apply ... </style>

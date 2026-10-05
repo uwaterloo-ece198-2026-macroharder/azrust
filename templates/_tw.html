@@ -4,7 +4,7 @@
      embeds this same file (single source of truth).
      Theme: light clinical (patient-portal palette) — bright gym + tablet,
      arm's-length glanceability; system fonts (offline-demo safe). -->
-<script src="/static/vendor/tailwind-browser.js"></script>
+<script src="{{ crate::assets::tailwind() }}"></script>
 <style type="text/tailwindcss">
     @theme {
         --color-brand-50: #f0f9ff;

@@ -5,14 +5,14 @@
         <meta name="viewport" content="width=device-width,initial-scale=1" />
         {% include "_tw.html" %}
         <title>{{ code }} — Azrust</title>
-        <script src="/static/vendor/htmx.min.js"></script>
+        <script src="{{ crate::assets::htmx() }}"></script>
         <!-- ?v= query busts heuristic browser caching of vendored/app JS:
              detail.html and chart.js must stay in sync (e.g. @vue:mounted
              handlers), otherwise the island mounts against a stale store.
              ServeDir ignores the query when resolving the file. Bump on
              any static/ JS change. -->
-        <script src="/static/vendor/chart.umd.min.js?v=4" defer></script>
-        <script src="/static/vendor/petite-vue.iife.js?v=4" defer></script>
+        <script src="{{ crate::assets::chart() }}" defer></script>
+        <script src="{{ crate::assets::petite_vue() }}" defer></script>
         <script src="/static/chart.js?v=4" defer></script>
     </head>
     <body>
