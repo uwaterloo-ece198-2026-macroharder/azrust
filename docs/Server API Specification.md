@@ -13,8 +13,9 @@ Conventions:
   - `staff-cookie`: `auth_tokens.kind='web'`, cookie session. Roles: `instructor`, `volunteer`.
   - `app-bearer`: `Authorization: Bearer <token>`, `kind='app'`, role `participant`.
   - `device-token`: `Authorization: Bearer <device token>` (HTTP) or `hello.token` (WS). Never in URL.
-- Error body (HTTP): `{ "type": "error", "code": "<code>", "message": "<human>" }` except WS `error` messages which are `{ "type":"error","code","message" }` on the socket.
+- Error body (HTTP): `{ "type": "error", "code": "<code>", "message": "<human>" }` except WS `error` messages which are `{ "type":"error","code","message" }` on the socket. Malformed JSON/form/query input maps into this envelope too (never the framework's plaintext rejection). `internal` bodies always carry the generic `"internal error"` message — the detail goes to the server log at the response boundary, never to the client.
 - Error codes: `bad_request→400`, `unauthorized→401`, `forbidden→403`, `not_found→404`, `conflict→409`, `too_large→413`, `invalid_frame→422`, `rate_limited→429 (+Retry-After)`, `internal→5xx`.
+- Surfaces: JSON API clients always get the envelope above. htmx fragment endpoints (`assign`, `zone`, `block`, admin writes) return `200 + HX-Reswap: none` with an `HX-Trigger` toast + OOB `#toast` patch on failure (htmx drops 4xx bodies silently), and the swapped fragment + success toast on success — see `src/routes/htmx.rs`. Browser navigations (`Accept: text/html`) to non-`/api` routes get the same failure re-rendered as an error page with the original status.
 
 ---
 

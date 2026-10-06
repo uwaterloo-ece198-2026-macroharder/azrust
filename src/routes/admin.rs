@@ -1,3 +1,4 @@
+use super::extract::EnvelopeJson;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -27,7 +28,7 @@ pub struct AdminUnlinkBody {
 pub async fn links(
     State(state): State<AppState>,
     _auth: InstructorAuth,
-    Json(b): Json<AdminLinkBody>,
+    EnvelopeJson(b): EnvelopeJson<AdminLinkBody>,
 ) -> Result<Response, AppError> {
     let dev: Option<(i64, String)> =
         sqlx::query_as("SELECT id, token_hash FROM devices WHERE hw_id = $1")
@@ -87,7 +88,7 @@ pub async fn links(
 pub async fn unlink(
     State(state): State<AppState>,
     _auth: InstructorAuth,
-    Json(b): Json<AdminUnlinkBody>,
+    EnvelopeJson(b): EnvelopeJson<AdminUnlinkBody>,
 ) -> Result<Response, AppError> {
     let row = sqlx::query(
         "UPDATE device_links SET unlinked_at = now()

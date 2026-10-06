@@ -2,6 +2,7 @@ pub mod assets;
 pub mod auth;
 pub mod broadcaster;
 pub mod commands;
+pub mod config;
 pub mod dashboard;
 pub mod db;
 pub mod error;

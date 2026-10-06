@@ -1,3 +1,4 @@
+use super::extract::EnvelopeJson;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -96,7 +97,7 @@ pub async fn my_assignment(
 pub async fn link(
     State(state): State<AppState>,
     auth: AppAuth,
-    Json(b): Json<LinkBody>,
+    EnvelopeJson(b): EnvelopeJson<LinkBody>,
 ) -> Result<Response, AppError> {
     let dev: Option<(i64, String)> =
         sqlx::query_as("SELECT id, token_hash FROM devices WHERE hw_id = $1")

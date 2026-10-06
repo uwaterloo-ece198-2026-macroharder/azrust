@@ -160,7 +160,7 @@ async fn static_assets_are_served() {
     let addr = serve(pool).await;
     let c = client();
     for path in [
-        "/static/vendor/tailwind-browser.js",
+        "/static/app.css",
         "/static/vendor/htmx.min.js",
         "/static/vendor/htmx-ext-sse.js",
         "/static/vendor/petite-vue.iife.js",
@@ -284,7 +284,10 @@ async fn session_lifecycle_on_isolated_db() {
     let html = c.get(format!("http://{addr}/sessions")).header("cookie", cookie.clone())
         .send().await.unwrap().text().await.unwrap();
     assert!(html.contains("Start"), "start form present");
-    // starting with one open -> 409
+    // open session gates the form: notice shown, controls disabled
+    assert!(html.contains("already in progress"), "open-session notice");
+    assert!(html.contains("<fieldset disabled"), "start form disabled while open");
+    // starting with one open -> 409 (server backstop for races)
     let res = post_form(&addr, "/sessions", &cookie, "block=cardio").await;
     assert_eq!(res.status(), 409);
     let sid: i64 = sqlx::query_scalar::<_, Option<i64>>("SELECT id FROM sessions WHERE ended_at IS NULL LIMIT 1")
@@ -303,6 +306,11 @@ async fn session_lifecycle_on_isolated_db() {
     // end -> new start works
     let res = post_form(&addr, &format!("/sessions/{sid}/end"), &cookie, "").await;
     assert!(res.status() == 303 || res.status() == 200, "end: {}", res.status());
+    // with no session open the form re-enables
+    let html = c.get(format!("http://{addr}/sessions")).header("cookie", cookie.clone())
+        .send().await.unwrap().text().await.unwrap();
+    assert!(!html.contains("already in progress"), "no notice when none open");
+    assert!(!html.contains("<fieldset disabled"), "start form enabled when none open");
     let res = post_form(&addr, "/sessions", &cookie, "block=warmup").await;
     assert!(res.status() == 303 || res.status() == 201, "start: {}", res.status());
     let n: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions WHERE ended_at IS NULL")

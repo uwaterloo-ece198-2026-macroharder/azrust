@@ -13,9 +13,6 @@ async fn main() {
     // Missing file is fine (env / shell exports still work).
     dotenvy::dotenv().ok();
 
-    // Resolve browser-asset URLs (local vendor vs pinned CDN) before serving.
-    ece198_macroharder_azrust::assets::init();
-
     // Default to `info` for this crate when `RUST_LOG` is unset: with a bare
     // `from_default_env` an unset var silences everything and auth failures
     // become undebuggable. Operators can still override via `RUST_LOG`.
@@ -29,17 +26,20 @@ async fn main() {
         )
         .init();
 
-    let db_url = match env::var("DATABASE_URL") {
-        Ok(v) if !v.is_empty() => v,
-        _ => {
-            tracing::error!("FATAL: DATABASE_URL must be set (see .env.example)");
-            std::process::exit(1);
-        }
-    };
-    let pool = match db::pool(&db_url).await {
+    if env::var("OFFLINE_DEMO").as_deref() == Ok("1") {
+        tracing::warn!(
+            "OFFLINE_DEMO is deprecated (use TURNSTILE_ENABLED=0 and ASSET_CDN=0 instead); OFFLINE_DEMO=1 still forces verification off and local assets"
+        );
+    }
+    // Validate every env knob before touching the network or the database:
+    // invalid values are fatal here with a one-line reason (see config.rs).
+    let cfg = ece198_macroharder_azrust::config::load();
+    ece198_macroharder_azrust::assets::init_with(cfg.assets_cdn);
+
+    let pool = match db::pool(&cfg.database_url).await {
         Ok(pool) => pool,
         Err(e) => {
-            tracing::error!(db = %db_display(&db_url), error = %e.to_string(), "FATAL: cannot connect to database (is Postgres running and DATABASE_URL correct?)");
+            tracing::error!(db = %ece198_macroharder_azrust::config::db_display(&cfg.database_url), error = %e.to_string(), "FATAL: cannot connect to database (is Postgres running and DATABASE_URL correct?)");
             std::process::exit(1);
         }
     };
@@ -49,38 +49,28 @@ async fn main() {
     }
 
     let mut app_state = AppState::new(pool);
-    // Canonical Turnstile env: secret lives only in the env/secret store
-    // (`TURNSTILE_SECRET`), never in chat, logs, or diffs. `TURNSTILE_HOSTNAMES`
-    // is the deployment-specific frontend hostname allowlist compared against
-    // siteverify's `hostname` (e.g. local: `localhost,127.0.0.1`; production:
-    // the real host only — never mix `localhost` into production).
-    if let Ok(secret) = env::var("TURNSTILE_SECRET") {
-        if !secret.is_empty() {
-            let hostnames = env::var("TURNSTILE_HOSTNAMES")
-                .map(|v| ece198_macroharder_azrust::auth::turnstile::parse_hostnames(&v))
-                .unwrap_or_default();
-            if hostnames.is_empty() {
-                tracing::warn!(
-                    "TURNSTILE_SECRET is set but TURNSTILE_HOSTNAMES is empty: Turnstile verification will fail closed until hostnames are configured"
-                );
-            }
-            app_state.turnstile = Verifier::live_with_hostnames(secret, hostnames);
-        }
-    }
-    if env::var("OFFLINE_DEMO").as_deref() == Ok("1") {
-        tracing::warn!("OFFLINE_DEMO=1: Turnstile verification disabled");
+    app_state.secure_cookies = cfg.secure_cookies;
+    // Canonical Turnstile env: secret lives only in the env/secret store,
+    // never in chat, logs, or diffs. `config::load` already guaranteed a
+    // non-empty secret plus a non-empty hostname allowlist when enabled.
+    if cfg.turnstile_enabled {
+        app_state.turnstile = Verifier::live_with_hostnames(
+            cfg.turnstile_secret,
+            cfg.turnstile_hostnames,
+        );
+    } else {
+        tracing::warn!("Turnstile verification disabled ({})", cfg.turnstile_note);
         app_state.turnstile = Verifier::disabled();
     }
-    let port = env::var("PORT").unwrap_or_else(|_| "3000".to_string());
+    let port = cfg.port;
     // Pre-serve setup summary (single place to verify deployment config).
     // `DATABASE_URL` may embed credentials, so only host/db is logged.
     tracing::info!(
         port = %port,
-        db = %db_display(&db_url),
+        db = %ece198_macroharder_azrust::config::db_display(&cfg.database_url),
         static_dir = "static",
         assets = %ece198_macroharder_azrust::assets::describe(),
         turnstile_enabled = app_state.turnstile.is_enabled(),
-        offline_demo = env::var("OFFLINE_DEMO").as_deref() == Ok("1"),
         "server setup complete",
     );
 
@@ -113,11 +103,4 @@ async fn main() {
         tracing::error!(error = %e.to_string(), "FATAL: server error");
         std::process::exit(1);
     }
-}
-
-/// `DATABASE_URL` with credentials stripped (`postgres://user:pass@host/db`
-/// becomes `host/db`) for safe logging.
-fn db_display(url: &str) -> String {
-    let after_scheme = url.split("://").nth(1).unwrap_or(url);
-    after_scheme.split('@').last().unwrap_or(after_scheme).to_string()
 }

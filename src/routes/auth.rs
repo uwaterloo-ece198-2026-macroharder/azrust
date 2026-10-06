@@ -1,3 +1,5 @@
+use super::extract::EnvelopeJson;
+use axum::extract::rejection::FormRejection;
 use axum::extract::State;
 use axum::http::header::{LOCATION, SET_COOKIE};
 use axum::http::{HeaderMap, StatusCode};
@@ -120,12 +122,13 @@ fn clear_session_cookie(secure: bool) -> &'static str {
     }
 }
 
-/// Whether the session cookie gets `Secure`: true when the original client
-/// request was https. Override with `SECURE_COOKIES=1/0` if the proxy setup
-/// differs from the default (Caddy `reverse_proxy` sets `X-Forwarded-Proto`).
-fn cookie_secure(headers: &HeaderMap) -> bool {
-    if let Ok(v) = std::env::var("SECURE_COOKIES") {
-        return v == "1" || v.eq_ignore_ascii_case("true");
+/// Whether the session cookie gets `Secure`: the validated `SECURE_COOKIES`
+/// value when configured, else true when the original client request was
+/// https. Override with `SECURE_COOKIES=1/0` if the proxy setup differs from
+/// the default (Caddy `reverse_proxy` sets `X-Forwarded-Proto`).
+fn cookie_secure(headers: &HeaderMap, configured: Option<bool>) -> bool {
+    if let Some(v) = configured {
+        return v;
     }
     headers
         .get("x-forwarded-proto")
@@ -200,8 +203,22 @@ fn login_redirect(headers: &HeaderMap, dest: &str, cookie: &str) -> Result<Respo
 pub async fn login(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Form(f): Form<LoginForm>,
+    form: Result<Form<LoginForm>, FormRejection>,
 ) -> Result<Response, AppError> {
+    // A malformed form must re-render the login page like any other failure,
+    // never axum's default plaintext 422.
+    let f = match form {
+        Ok(Form(f)) => f,
+        Err(e) => {
+            tracing::warn!(error = %e.body_text(), "login rejected: bad_form");
+            return Ok(login_failure(
+                &headers,
+                "Invalid login form — please try again",
+                StatusCode::BAD_REQUEST,
+                state.turnstile.is_enabled(),
+            ));
+        }
+    };
     let username = f.username.clone();
     let has_ip = headers.contains_key("x-forwarded-for");
     if !state.limiter.check(auth_limit_key(&f.username, &headers)) {
@@ -275,8 +292,8 @@ pub async fn login(
             AppError::Internal(e.to_string())
         })?;
     let dest = if role == "volunteer" { "/volunteer" } else { "/" };
-    tracing::info!(username = %username, role = %role, dest, secure = cookie_secure(&headers), "login ok");
-    login_redirect(&headers, dest, &set_session_cookie(&plain, WEB_MAX_AGE, cookie_secure(&headers)))
+    tracing::info!(username = %username, role = %role, dest, secure = cookie_secure(&headers, state.secure_cookies), "login ok");
+    login_redirect(&headers, dest, &set_session_cookie(&plain, WEB_MAX_AGE, cookie_secure(&headers, state.secure_cookies)))
 }
 
 /// Staff logout: revoke the session cookie, clear it, redirect to login.
@@ -293,7 +310,7 @@ pub async fn logout(
         StatusCode::SEE_OTHER,
         [
             (LOCATION, "/login"),
-            (SET_COOKIE, clear_session_cookie(cookie_secure(&headers))),
+            (SET_COOKIE, clear_session_cookie(cookie_secure(&headers, state.secure_cookies))),
         ],
         "",
     )
@@ -304,7 +321,7 @@ pub async fn logout(
 pub async fn register(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(b): Json<AuthBody>,
+    EnvelopeJson(b): EnvelopeJson<AuthBody>,
 ) -> Result<Response, AppError> {
     if !state.limiter.check(auth_limit_key(&b.username, &headers)) {
         tracing::warn!(username = %b.username, "register rejected: rate_limited");
@@ -391,7 +408,7 @@ pub async fn register(
 pub async fn app_login(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(b): Json<AuthBody>,
+    EnvelopeJson(b): EnvelopeJson<AuthBody>,
 ) -> Result<Response, AppError> {
     if !state.limiter.check(auth_limit_key(&b.username, &headers)) {
         tracing::warn!(username = %b.username, "app_login rejected: rate_limited");

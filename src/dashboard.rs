@@ -295,19 +295,18 @@ pub async fn ranked_list(pool: &sqlx::PgPool, live: &crate::live::LiveState) -> 
 /// Minimal page shell (Dashboard Design pages get the full base.html later).
 /// Styling head is the shared templates/_tw.html partial and the nav bar
 /// the shared templates/_header.html partial (single source of truth with
-/// the Askama pages, embedded at compile time).
+/// the Askama pages, embedded at compile time). `_tw.html` embeds raw via
+/// `include_str!` (never Askama-rendered here), so its `css_hash()` call is
+/// substituted by hand; `debug_assert`/test below guards the marker.
 pub fn page_shell(title: &str, body: &str) -> String {
-    // `_tw.html` is an Askama partial whose asset URLs render via
-    // `crate::assets::*()` calls; this shell embeds it raw, so substitute
-    // the tailwind URL here. `debug_assert`/test below guards the marker.
-    const TAILWIND_MARKER: &str = "{{ crate::assets::tailwind() }}";
+    const CSS_MARKER: &str = "{{ crate::assets::css_hash() }}";
     const TW_HEAD: &str = include_str!("../templates/_tw.html");
     const APP_HEADER: &str = include_str!("../templates/_header.html");
     debug_assert!(
-        TW_HEAD.contains(TAILWIND_MARKER),
-        "page_shell tailwind marker out of sync with templates/_tw.html"
+        TW_HEAD.contains(CSS_MARKER),
+        "page_shell css marker out of sync with templates/_tw.html"
     );
-    let tw_head = TW_HEAD.replace(TAILWIND_MARKER, crate::assets::tailwind());
+    let tw_head = TW_HEAD.replace(CSS_MARKER, crate::assets::css_hash());
     format!(
         "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"/>\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"/>\
@@ -381,12 +380,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn page_shell_resolves_asset_urls() {
+    fn page_shell_links_compiled_css() {
         let html = page_shell("t", "<p>hi</p>");
         assert!(!html.contains("{{"), "unrendered template marker in page_shell");
         assert!(
-            html.contains(crate::assets::tailwind()),
-            "page_shell embeds the resolved tailwind URL"
+            html.contains("/static/app.css"),
+            "page_shell links the compiled bundle"
         );
     }
 }

@@ -64,8 +64,71 @@
              innerHTML-swap the whole grid (cards vanish). -->
         <div sse-swap="card,location" hx-swap="none" class="hidden" aria-hidden="true"></div>
         </div>
+        <!-- Global feedback toast: assign/zone/bulk results land here via
+             the server `toast` trigger (HX-Trigger) or an OOB #toast patch
+             on errors (which use HX-Reswap:none so the card is untouched).
+             Fixed-positioned so SSE card swaps never wipe it. -->
+        <div id="toast" class="hidden" aria-live="polite" role="status"></div>
         </main>
         <script>
+            // ---- Global feedback toast (assign/zone/bulk) ----
+            // Server contract (src/routes/assign.rs): success swaps the card
+            // fragment (inline .cmd-status) AND fires HX-Trigger `toast`
+            // {msg, kind}; errors skip the card swap (HX-Reswap:none) and
+            // deliver via `toast` trigger + OOB #toast patch. Both survive
+            // the next SSE card tick, which re-renders cards w/o status.
+            function showToast(msg, kind) {
+                var t = document.getElementById("toast");
+                if (!t || !msg) return;
+                t.textContent = msg;
+                t.classList.remove("hidden", "toast-success", "toast-error");
+                t.classList.add(kind === "error" ? "toast-error" : "toast-success");
+                clearTimeout(window._toastTimer);
+                window._toastTimer = setTimeout(function () {
+                    var el = document.getElementById("toast");
+                    if (el) el.classList.add("hidden");
+                }, 5000);
+            }
+            function toastDetail(d) {
+                // htmx wraps HX-Trigger JSON values differently across
+                // versions: {msg,kind}, {value:{msg,kind}}, or plain string.
+                if (d == null) return {};
+                if (typeof d === "string") return { msg: d, kind: "info" };
+                if (d.value && typeof d.value === "object") return d.value;
+                return d;
+            }
+            document.body.addEventListener("toast", function (e) {
+                var d = toastDetail(e.detail);
+                showToast(d.msg || d.message, d.kind);
+            });
+            // OOB #toast patches (error path) also need the auto-hide timer.
+            document.body.addEventListener("htmx:oobAfterSwap", function (e) {
+                var tgt = e.detail && e.detail.target;
+                if (tgt && tgt.id === "toast") {
+                    clearTimeout(window._toastTimer);
+                    window._toastTimer = setTimeout(function () {
+                        var el = document.getElementById("toast");
+                        if (el) el.classList.add("hidden");
+                    }, 5000);
+                }
+            });
+            // Safety net: any htmx error that escapes the toast contract
+            // (auth 401/403, 5xx, network) still surfaces something.
+            document.body.addEventListener("htmx:responseError", function (e) {
+                var xhr = e.detail && e.detail.xhr;
+                var msg = "request failed" + (xhr ? " (" + xhr.status + ")" : "");
+                try {
+                    var j = JSON.parse(xhr.responseText);
+                    if (j && j.message) msg = j.message;
+                } catch (_) {
+                    var txt = (xhr.responseText || "")
+                        .replace(/<[^>]*>/g, " ")
+                        .replace(/\s+/g, " ")
+                        .trim();
+                    if (txt) msg = txt.slice(0, 200);
+                }
+                showToast(msg, "error");
+            });
             var grid = document.getElementById("grid");
             // Stable order snapshot: restore server-rendered placement when
             // the toggle returns to "stable" (nothing jumps while reading).
@@ -137,6 +200,35 @@
                     cardIsEditing,
                 );
             }
+            // Snapshots dropped while editing are deferred, not lost: the
+            // server sends them on membership change and stale flips, so
+            // dropping one could hide a newcomer indefinitely. Newest wins.
+            var deferredSnapshot = null;
+            function applySnapshot(html) {
+                grid.innerHTML = html || "";
+                if (window.htmx) htmx.process(grid);
+                stableOrder = Array.prototype.map.call(
+                    grid.querySelectorAll("[id^=card-]"),
+                    function (c) { return c.id; },
+                );
+                applySort(sortSel.value);
+                refreshLiveCount();
+            }
+            // Header count tracks the rendered cards (membership changes
+            // arrive as SSE, not page loads).
+            function refreshLiveCount() {
+                var el = document.getElementById("live-count");
+                if (!el) return;
+                el.textContent = grid.querySelectorAll("[id^=card-]").length + " live";
+            }
+            document.body.addEventListener("htmx:afterSettle", function () {
+                refreshLiveCount();
+                if (deferredSnapshot && !anyCardEditing()) {
+                    var html = deferredSnapshot;
+                    deferredSnapshot = null;
+                    applySnapshot(html);
+                }
+            });
             document.body.addEventListener("htmx:sseBeforeMessage", function (ev) {
                 var type = ev.detail && ev.detail.type;
                 if (type === "card") {
@@ -144,7 +236,10 @@
                     var card = m && document.getElementById("card-" + m[1]);
                     if (card && cardIsEditing(card)) ev.preventDefault();
                 } else if (type === "snapshot") {
-                    if (anyCardEditing()) ev.preventDefault();
+                    if (anyCardEditing()) {
+                        deferredSnapshot = ev.detail && ev.detail.data;
+                        ev.preventDefault();
+                    }
                 }
             });
             // Bulk selections survive swaps: track checked pids and re-apply
@@ -240,9 +335,18 @@
                             var svBox = document.getElementById("select-visible");
                             if (svBox) svBox.checked = false;
                             // Server returns refreshed card fragments + an
-                            // OOB #bulk-result summary.
+                            // OOB #bulk-result summary (success), or an OOB
+                            // #toast patch when validation failed (the bulk
+                            // bar uses fetch, so HX-Trigger headers don't
+                            // fire — parse the OOB divs manually).
                             var tmp = document.createElement("div");
                             tmp.innerHTML = html;
+                            var terr = tmp.querySelector("#toast");
+                            if (terr && terr.textContent) {
+                                errs.textContent = terr.textContent;
+                                showToast(terr.textContent, "error");
+                                return;
+                            }
                             Array.prototype.forEach.call(
                                 tmp.querySelectorAll("[id^=card-]"),
                                 function (card) {
@@ -254,12 +358,16 @@
                                 },
                             );
                             var res = tmp.querySelector("#bulk-result");
-                            if (res) errs.textContent = res.textContent;
+                            if (res) {
+                                errs.textContent = res.textContent;
+                                showToast(res.textContent, "success");
+                            }
                             applySort(sortSel.value);
                         })
                         .catch(function (err) {
-                            errs.textContent =
-                                "assign failed: " + String(err.message || err);
+                            var msg = "assign failed: " + String(err.message || err);
+                            errs.textContent = msg;
+                            showToast(msg, "error");
                         });
                 }, { capture: true });
             var t0 = Date.parse(

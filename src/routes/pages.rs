@@ -4,9 +4,10 @@ use askama::Template;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
-use axum::Form;
 use serde::Deserialize;
 
+use super::extract::{EnvelopeForm, FragmentForm};
+use super::htmx::form_err;
 use crate::auth::guard::{InstructorAuth, InstructorPageAuth};
 use crate::dashboard;
 use crate::error::AppError;
@@ -19,7 +20,7 @@ use crate::state::AppState;
 /// widget and this sitekey must belong to the same Turnstile widget.
 pub(crate) fn sitekey() -> String {
     std::env::var("TURNSTILE_SITEKEY")
-        .unwrap_or_else(|_| "0x4AAAAAAFNmModtFFnzgS9f".to_string())
+        .unwrap_or_else(|_| "1x00000000000000000000BB".to_string())
 }
 
 #[derive(Template)]
@@ -153,6 +154,7 @@ pub async fn detail(
         last_seen: chrono::Utc::now(),
         attention: 0.0,
         dirty: false,
+        stale_emitted: false,
     });
     let d = dashboard::card_data(&state.pool, &entry).await;
     let opt = |o: Option<i64>| o.map(|v| v.to_string()).unwrap_or_else(|| "—".to_string());
@@ -259,6 +261,9 @@ pub async fn location(
 #[template(path = "sessions.html")]
 struct SessionsTemplate {
     sessions: Vec<SessionRow>,
+    /// The still-open session, if any: the start form renders disabled while
+    /// set, so the 409 "already open" rejection is unreachable by clicking.
+    open_sid: Option<i64>,
 }
 
 struct SessionRow {
@@ -287,8 +292,13 @@ pub async fn sessions(
             .fetch_all(&state.pool)
             .await
             .map_err(|e| AppError::Internal(e.to_string()))?;
+    let open_sid = rows
+        .iter()
+        .find(|r| r.2.is_none())
+        .map(|r| r.0);
     Ok(Html(
         SessionsTemplate {
+            open_sid,
             sessions: rows
                 .into_iter()
                 .map(|(id, started, ended, block, participants, frames)| SessionRow {
@@ -394,7 +404,7 @@ const BLOCKS: [&str; 4] = ["warmup", "cardio", "strength", "cooldown"];
 pub async fn start_session(
     State(state): State<AppState>,
     _auth: InstructorAuth,
-    Form(f): Form<SessionForm>,
+    EnvelopeForm(f): EnvelopeForm<SessionForm>,
 ) -> Result<Response, AppError> {
     if let Some(b) = &f.block {
         if !BLOCKS.contains(&b.as_str()) {
@@ -475,11 +485,11 @@ pub async fn set_block(
     _auth: InstructorAuth,
     Path(sid): Path<i64>,
     headers: HeaderMap,
-    Form(f): Form<BlockForm>,
+    FragmentForm(f): FragmentForm<BlockForm>,
 ) -> Result<Response, AppError> {
     if !BLOCKS.contains(&f.block.as_str()) {
         tracing::warn!(sid, block = %f.block, by = %_auth.0.username, "set_block rejected: bad_block");
-        return Err(AppError::BadRequest("bad block".to_string()));
+        return Ok(form_err(&headers, AppError::BadRequest("bad block".to_string())));
     }
     let n = sqlx::query("UPDATE sessions SET block = $1 WHERE id = $2 AND ended_at IS NULL")
         .bind(&f.block)
@@ -489,8 +499,10 @@ pub async fn set_block(
         .map_err(|e| AppError::Internal(e.to_string()))?
         .rows_affected();
     if n == 0 {
+        // Realistic race: the session ended between page render and click.
+        // htmx swaps only 2xx, so route through the toast contract.
         tracing::warn!(sid, by = %_auth.0.username, "set_block rejected: no_open_session");
-        return Err(AppError::NotFound("no open session".to_string()));
+        return Ok(form_err(&headers, AppError::NotFound("no open session".to_string())));
     }
     if headers.contains_key("hx-request") {
         let session: Option<(chrono::DateTime<chrono::Utc>,)> =
@@ -500,7 +512,7 @@ pub async fn set_block(
                 .await
                 .map_err(|e| AppError::Internal(e.to_string()))?;
         let Some((started_at,)) = session else {
-            return Err(AppError::NotFound("no open session".to_string()));
+            return Ok(form_err(&headers, AppError::NotFound("no open session".to_string())));
         };
         let html = SessionHeaderTemplate {
             sid,
@@ -585,13 +597,19 @@ pub async fn admin_create_participant(
     State(state): State<AppState>,
     _auth: InstructorAuth,
     headers: HeaderMap,
-    Form(f): Form<ParticipantForm>,
+    FragmentForm(f): FragmentForm<ParticipantForm>,
 ) -> Result<Response, AppError> {
     if f.code.trim().is_empty() {
-        return Err(AppError::BadRequest("code required".to_string()));
+        return Ok(form_err(&headers, AppError::BadRequest("code required".to_string())));
     }
-    let rest_hr = opt_int(f.rest_hr)?;
-    let max_hr = opt_int(f.max_hr)?;
+    let rest_hr = match opt_int(f.rest_hr) {
+        Ok(v) => v,
+        Err(e) => return Ok(form_err(&headers, e)),
+    };
+    let max_hr = match opt_int(f.max_hr) {
+        Ok(v) => v,
+        Err(e) => return Ok(form_err(&headers, e)),
+    };
     let rest_txt = rest_hr.map(|v| v.to_string()).unwrap_or_else(|| "—".to_string());
     let max_txt = max_hr.map(|v| v.to_string()).unwrap_or_else(|| "—".to_string());
     let r = sqlx::query_scalar::<_, i64>(
@@ -629,7 +647,7 @@ pub async fn admin_create_participant(
         }
         Err(e) if is_unique_violation(&e) => {
             tracing::warn!(code = %f.code.trim(), by = %_auth.0.username, "admin_create_participant rejected: code_taken");
-            Err(AppError::Conflict("code taken".to_string()))
+            Ok(form_err(&headers, AppError::Conflict("code taken".to_string())))
         }
         Err(e) => Err(AppError::Internal(e.to_string())),
     }
@@ -651,7 +669,7 @@ pub async fn admin_archive_participant(
         .rows_affected();
     if n == 0 {
         tracing::warn!(pid, by = %_auth.0.username, "archive rejected: unknown_participant");
-        return Err(AppError::NotFound("unknown participant".to_string()));
+        return Ok(form_err(&headers, AppError::NotFound("unknown participant".to_string())));
     }
     tracing::info!(pid, by = %_auth.0.username, "participant archived");
     if headers.contains_key("hx-request") {
@@ -710,10 +728,10 @@ pub async fn admin_create_device(
     State(state): State<AppState>,
     _auth: InstructorAuth,
     headers: HeaderMap,
-    Form(f): Form<DeviceForm>,
+    FragmentForm(f): FragmentForm<DeviceForm>,
 ) -> Result<Response, AppError> {
     if f.hw_id.trim().is_empty() || f.token.is_empty() {
-        return Err(AppError::BadRequest("hw_id and token required".to_string()));
+        return Ok(form_err(&headers, AppError::BadRequest("hw_id and token required".to_string())));
     }
     let r = sqlx::query("INSERT INTO devices (hw_id, token_hash) VALUES ($1,$2)")
         .bind(f.hw_id.trim())
@@ -749,7 +767,7 @@ pub async fn admin_create_device(
         }
         Err(e) if is_unique_violation(&e) => {
             tracing::warn!(hw_id = %f.hw_id.trim(), by = %_auth.0.username, "admin_create_device rejected: already_registered");
-            Err(AppError::Conflict("device already registered".to_string()))
+            Ok(form_err(&headers, AppError::Conflict("device already registered".to_string())))
         }
         Err(e) => Err(AppError::Internal(e.to_string())),
     }
@@ -798,14 +816,14 @@ pub async fn admin_create_staff(
     State(state): State<AppState>,
     _auth: InstructorAuth,
     headers: HeaderMap,
-    Form(f): Form<StaffForm>,
+    FragmentForm(f): FragmentForm<StaffForm>,
 ) -> Result<Response, AppError> {
     if f.role != "instructor" && f.role != "volunteer" {
         tracing::warn!(username = %f.username.trim(), role = %f.role, by = %_auth.0.username, "admin_create_staff rejected: bad_role");
-        return Err(AppError::BadRequest("role must be instructor|volunteer".to_string()));
+        return Ok(form_err(&headers, AppError::BadRequest("role must be instructor|volunteer".to_string())));
     }
     if f.username.trim().is_empty() || f.password.is_empty() {
-        return Err(AppError::BadRequest("username and password required".to_string()));
+        return Ok(form_err(&headers, AppError::BadRequest("username and password required".to_string())));
     }
     let hash = tokio::task::spawn_blocking(move || crate::auth::password::hash(&f.password))
         .await
@@ -840,7 +858,7 @@ pub async fn admin_create_staff(
         }
         Err(e) if is_unique_violation(&e) => {
             tracing::warn!(username = %f.username.trim(), by = %_auth.0.username, "admin_create_staff rejected: username_taken");
-            Err(AppError::Conflict("username taken".to_string()))
+            Ok(form_err(&headers, AppError::Conflict("username taken".to_string())))
         }
         Err(e) => Err(AppError::Internal(e.to_string())),
     }

@@ -9,6 +9,7 @@
     <body>
         {% include "_header.html" %}
         <main class="max-w-4xl mx-auto p-4">
+            <p><a class="btn btn-ghost btn-sm" href="/participants/{{ pid }}">← Back to participant</a></p>
             <h1>Location history — {{ code }}</h1>
             <div class="tbl-wrap">
             <table class="tbl">
@@ -34,7 +35,6 @@
                 </tbody>
             </table>
             </div>
-            <p><a href="/participants/{{ pid }}">Back to participant</a></p>
         </main>
     </body>
 </html>

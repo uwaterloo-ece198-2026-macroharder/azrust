@@ -1,12 +1,13 @@
 use std::time::Instant;
 
 use askama::Template;
-use axum::body::Bytes;
 use axum::extract::{Path, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use serde::Deserialize;
 
+use super::extract::FragmentBody;
+use super::htmx::{form_err, is_htmx, with_success_toast};
 use crate::auth::guard::InstructorAuth;
 use crate::commands::Dispatch;
 use crate::dashboard;
@@ -38,51 +39,11 @@ pub struct BulkBody {
     pub target_note: Option<String>,
 }
 
-fn is_json(headers: &HeaderMap) -> bool {
-    headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|ct| ct.starts_with("application/json"))
-}
-
-fn is_htmx(headers: &HeaderMap) -> bool {
-    headers.contains_key("hx-request")
-}
-
 fn hx_target(headers: &HeaderMap) -> Option<String> {
     headers
         .get("hx-target")
         .and_then(|v| v.to_str().ok())
         .map(str::to_string)
-}
-
-/// 4xx on htmx requests returns an inline error banner fragment (Dashboard §4),
-/// not a JSON body or a redirect.
-fn form_err(headers: &HeaderMap, e: AppError) -> Response {
-    if is_htmx(headers) {
-        let status = e.status();
-        (
-            status,
-            Html(format!(
-                "<div class=\"error banner\" role=\"alert\">{}</div>",
-                dashboard::html_escape(e.message())
-            )),
-        )
-            .into_response()
-    } else {
-        e.into_response()
-    }
-}
-
-/// Accept JSON (bulk bar / API) or form-encoded (htmx forms / no-JS fallback).
-fn parse_body<T: for<'de> Deserialize<'de>>(headers: &HeaderMap, body: &[u8]) -> Result<T, AppError> {
-    if is_json(headers) {
-        serde_json::from_slice(body)
-            .map_err(|e| AppError::BadRequest(format!("bad JSON: {e}")))
-    } else {
-        serde_urlencoded::from_bytes(body)
-            .map_err(|e| AppError::BadRequest(format!("bad form: {e}")))
-    }
 }
 
 /// Open session id or 409 (assignments are session-scoped).
@@ -158,6 +119,7 @@ async fn response_target(
             last_seen: chrono::Utc::now(),
             attention: 0.0,
             dirty: false,
+            stale_emitted: false,
         });
         let d = dashboard::card_data(&state.pool, &entry).await;
         return DetailPanelTemplate {
@@ -189,6 +151,7 @@ async fn response_target(
                 last_seen: chrono::Utc::now(),
                 attention: 0.0,
                 dirty: false,
+                stale_emitted: false,
             };
             let d = dashboard::card_data(&state.pool, &entry).await;
             dashboard::render_card_with_status(&d, Some(&status))
@@ -202,12 +165,8 @@ pub async fn assign(
     _auth: InstructorAuth,
     Path(pid): Path<i64>,
     headers: HeaderMap,
-    body: Bytes,
+    FragmentBody(b): FragmentBody<AssignBody>,
 ) -> Result<Response, AppError> {
-    let b: AssignBody = match parse_body(&headers, &body) {
-        Ok(b) => b,
-        Err(e) => return Ok(form_err(&headers, e)),
-    };
     if b.exercise.trim().is_empty() {
         return Ok(form_err(&headers, AppError::BadRequest("exercise required".to_string())));
     }
@@ -248,11 +207,17 @@ pub async fn assign(
     };
     let status = cmd_status(dev, outcome, &state.registry);
     tracing::info!(pid, exercise = %b.exercise.trim(), by = %_auth.0.username, "assigned");
-    Ok((
+    let toast = if status.is_empty() {
+        format!("Assigned {}", b.exercise.trim())
+    } else {
+        format!("Assigned {} · {}", b.exercise.trim(), status)
+    };
+    let resp = (
         StatusCode::OK,
         Html(response_target(&state, pid, &code, &headers, status).await),
     )
-        .into_response())
+        .into_response();
+    Ok(with_success_toast(resp, &headers, &toast))
 }
 
 /// Set one participant's HR zone; pushes `set_zone`.
@@ -261,12 +226,8 @@ pub async fn zone(
     _auth: InstructorAuth,
     Path(pid): Path<i64>,
     headers: HeaderMap,
-    body: Bytes,
+    FragmentBody(b): FragmentBody<ZoneBody>,
 ) -> Result<Response, AppError> {
-    let b: ZoneBody = match parse_body(&headers, &body) {
-        Ok(b) => b,
-        Err(e) => return Ok(form_err(&headers, e)),
-    };
     if b.low_bpm >= b.high_bpm || b.low_bpm < 40 || b.high_bpm > 220 {
         return Ok(form_err(
             &headers,
@@ -310,11 +271,17 @@ pub async fn zone(
     };
     let status = cmd_status(dev, outcome, &state.registry);
     tracing::info!(pid, low = b.low_bpm, high = b.high_bpm, by = %_auth.0.username, "zone set");
-    Ok((
+    let toast = if status.is_empty() {
+        format!("Zone {}–{} bpm saved", b.low_bpm, b.high_bpm)
+    } else {
+        format!("Zone {}–{} bpm · {}", b.low_bpm, b.high_bpm, status)
+    };
+    let resp = (
         StatusCode::OK,
         Html(response_target(&state, pid, &code, &headers, status).await),
     )
-        .into_response())
+        .into_response();
+    Ok(with_success_toast(resp, &headers, &toast))
 }
 
 /// Group assign (Product §4.3): one txn, per-device live-or-queued dispatch.
@@ -324,12 +291,8 @@ pub async fn bulk(
     _auth: InstructorAuth,
     Path(sid): Path<i64>,
     headers: HeaderMap,
-    body: Bytes,
+    FragmentBody(b): FragmentBody<BulkBody>,
 ) -> Result<Response, AppError> {
-    let b: BulkBody = match parse_body(&headers, &body) {
-        Ok(b) => b,
-        Err(e) => return Ok(form_err(&headers, e)),
-    };
     let open: Option<i64> =
         sqlx::query_scalar("SELECT id FROM sessions WHERE id = $1 AND ended_at IS NULL")
             .bind(sid)
@@ -437,6 +400,7 @@ pub async fn bulk(
                         last_seen: chrono::Utc::now(),
                         attention: 0.0,
                         dirty: false,
+                        stale_emitted: false,
                     };
                     let d = dashboard::card_data(&state.pool, &entry).await;
                     out.push_str(&dashboard::render_card_with_status(
@@ -454,7 +418,15 @@ pub async fn bulk(
             stored
         ));
         tracing::info!(sid, n = b.participant_ids.len(), delivered, queued, stored, exercise = %b.exercise.trim(), by = %_auth.0.username, "bulk assigned");
-        return Ok((StatusCode::OK, Html(out)).into_response());
+        let toast = format!(
+            "Assigned {} · delivered {} · queued {} · stored {}",
+            b.participant_ids.len(),
+            delivered,
+            queued,
+            stored
+        );
+        let resp = (StatusCode::OK, Html(out)).into_response();
+        return Ok(with_success_toast(resp, &headers, &toast));
     }
     Ok((
         StatusCode::OK,

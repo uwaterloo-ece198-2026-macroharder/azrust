@@ -31,6 +31,17 @@ pub async fn stream(
     tokio::spawn(async move {
         loop {
             match sub.recv().await {
+                // Membership changed (or a lagged gap): full re-render so
+                // newcomers/removals converge without a page refresh.
+                Ok(BroadcastMsg::Snapshot) => {
+                    let snap = dashboard::snapshot_html(&state.pool, &state.live).await;
+                    if tx
+                        .send(Ok(Event::default().event("snapshot").data(snap)))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
                 Ok(BroadcastMsg::Card { participant_id }) => {
                     let Some(e) = state.live.get(participant_id) else {
                         continue;

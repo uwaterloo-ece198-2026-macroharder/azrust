@@ -31,20 +31,48 @@ fn drain_collects_dirty_clears_and_broadcasts_once() {
     // coalesced: one message per participant, newest data kept
     assert_eq!(live.get(7).unwrap().activity.unwrap()["zone"], "in");
     assert!(!live.get(7).unwrap().dirty);
-    let mut got = vec![rx.try_recv().unwrap(), rx.try_recv().unwrap()];
-    got.sort_by_key(|m| match m {
-        BroadcastMsg::Card { participant_id } => *participant_id,
-    });
-    assert_eq!(
-        got,
-        vec![
-            BroadcastMsg::Card { participant_id: 7 },
-            BroadcastMsg::Card { participant_id: 9 }
-        ]
-    );
+    let mut cards = Vec::new();
+    let mut snapshots = 0;
+    for _ in 0..3 {
+        match rx.try_recv().unwrap() {
+            BroadcastMsg::Card { participant_id } => cards.push(participant_id),
+            BroadcastMsg::Snapshot => snapshots += 1,
+        }
+    }
+    cards.sort_unstable();
+    assert_eq!(cards, vec![7, 9]);
+    assert_eq!(snapshots, 1, "membership change converges grids");
     // second drain is silent
     assert_eq!(b.drain_dirty(&live), 0);
     assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn newcomer_emits_card_plus_snapshot() {
+    let live = LiveState::default();
+    let b = Broadcaster::new(16);
+    let mut rx = b.subscribe();
+    live.update(7, "P-0007", Some(activity("in")), None, None, None);
+    assert_eq!(b.drain_dirty(&live), 1);
+    // steady state: silent
+    while rx.try_recv().is_ok() {}
+    assert_eq!(b.drain_dirty(&live), 0);
+    assert!(rx.try_recv().is_err());
+    // newcomer arrives between snapshots: fast OOB card + convergence snapshot
+    live.update(9, "P-0009", Some(activity("in")), None, None, None);
+    assert_eq!(b.drain_dirty(&live), 1);
+    let mut msgs = Vec::new();
+    while let Ok(m) = rx.try_recv() {
+        msgs.push(m);
+    }
+    assert!(
+        msgs.contains(&BroadcastMsg::Card { participant_id: 9 }),
+        "fast OOB path: {msgs:?}"
+    );
+    assert!(
+        msgs.contains(&BroadcastMsg::Snapshot),
+        "convergence path: {msgs:?}"
+    );
 }
 
 #[test]

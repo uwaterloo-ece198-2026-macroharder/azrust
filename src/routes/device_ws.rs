@@ -23,7 +23,7 @@ pub async fn device_ws(
 }
 
 async fn close(socket: &mut WebSocket, code: u16, reason: &str) {
-    eprintln!("DBG close code={code} reason={reason}");
+    tracing::debug!(code, reason, "device ws close");
     let _ = socket
         .send(Message::Close(Some(CloseFrame {
             code: code.into(),

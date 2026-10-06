@@ -16,6 +16,9 @@ pub struct AppState {
     pub limiter: RateLimiter,
     /// Fail-closed by default (empty secret rejects); tests use `Verifier::disabled()`.
     pub turnstile: Verifier,
+    /// Validated `SECURE_COOKIES` (`None` = auto from `X-Forwarded-Proto`).
+    /// Set from [`Config`](crate::config::Config) at startup; `None` in tests.
+    pub secure_cookies: Option<bool>,
 }
 
 impl AppState {
@@ -28,6 +31,7 @@ impl AppState {
             broadcaster: Broadcaster::default(),
             limiter: RateLimiter::default(),
             turnstile: Verifier::live(String::new()),
+            secure_cookies: None,
         }
     }
 }

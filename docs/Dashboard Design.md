@@ -12,7 +12,7 @@ Non-goals: map UI (location streamed but only listed), multi-session view, clini
 
 ```
 templates/
-  _tw.html           # shared head: vendored Tailwind browser + @apply theme; <body hx-ext="sse"> on grid
+  _tw.html           # shared head: compiled-CSS link (/static/app.css, build.rs); <body hx-ext="sse"> on grid
   login.html         # extends base; Turnstile widget div + username/password; POST /login
   grid.html          # GET / — session bar + sort toggle + bulk bar + <div id="grid" sse-connect="/stream" sse-swap="...">
   card.html          # fragment per participant, element id="card-{id}", OOB swap; also used for snapshot loop
@@ -24,16 +24,15 @@ templates/
   admin_*.html       # participants/devices/staff tables + create forms (fragment responses)
 ```
 
-Base head (vendored files when `OFFLINE_DEMO=1`, pinned CDN otherwise — URLs resolved in `src/assets.rs`; shared partial `templates/_tw.html`):
+Base head (compiled CSS link plus pinned JS; shared partial `templates/_tw.html`):
 ```html
-<script src="/static/vendor/tailwind-browser.js"></script>
-<style type="text/tailwindcss"> ... app classes via @apply ... </style>
+<link rel="stylesheet" href="/static/app.css?v=<content-hash>" />
 <script src="/static/vendor/htmx.min.js"></script>
 <script src="/static/vendor/htmx-ext-sse.js"></script>
 <script src="/static/vendor/chart.umd.min.js" defer></script>
 <script src="/static/vendor/petite-vue.iife.js" defer></script>
 ```
-Vendor step: `scripts/vendor.sh` pins htmx/htmx-sse/petite-vue/Chart.js/Tailwind-browser versions into `static/vendor/`; server serves `/static/*` via `ServeDir`. Offline flag covers Turnstile only — dashboard JS/CSS always works without internet.
+CSS pipeline: `assets/app.css` (Tailwind v4 `@theme` + `@layer` source) is compiled by `build.rs` into gitignored `static/app.css` via the standalone Tailwind CLI (one-time setup: `scripts/fetch-tailwind.sh`, or a global `tailwindcss` / `$TAILWIND_BIN`); the `?v=` hash is the bundle fingerprint, so deploys never serve stale CSS. Rebuild triggers on stylesheet, template, Rust-source, or client-JS changes. `scripts/vendor.sh` pins the JS versions into `static/vendor/`; server serves `/static/*` via `ServeDir`.
 
 ## 3. Pages
 
@@ -86,15 +85,15 @@ Plain tables + create forms; POST returns `<tr>` fragment appended via `hx-swap=
 ## 4. htmx / SSE Contract
 
 - Extension: `hx-ext="sse"`; `sse-connect` on container; server sends `event: snapshot|card|location` + `data: <html|json>`.
-- `snapshot`: full grid innerHTML (first message every connect). `card`: single OOB fragment (`hx-swap-oob="true"`). `location`: JSON, ignored unless detail island subscribes.
+- `snapshot`: full grid innerHTML (first message every connect, plus whenever the participant set changes so newcomers/removals converge without refresh). `card`: single OOB fragment (`hx-swap-oob="true"`) — also re-emitted when a card flips fresh→stale with no new frames, so disconnects render stale within a tick. `location`: JSON, ignored unless detail island subscribes.
 - Keepalive comment 15–30s (htmx ignores). Lagged broadcast → server sends fresh `snapshot` (client needs no logic).
-- Forms: `hx-post` + `hx-target` = card/panel + `hx-swap="outerHTML"`; server returns updated `card.html` (or row `<tr>`) on 200, error banner fragment on 4xx (no redirect for htmx requests — detect via `HX-Request` header).
-- Edit-safe swaps: `htmx:sseBeforeMessage` + `preventDefault()` drops `card` swaps for cards with an open zone/assign form, focused field, or dirty inputs (and `snapshot` while any card edits) — a stale card beats a wiped form. Bulk checkbox selections are tracked by pid and re-applied after any grid swap.
+- Forms: `hx-post` + `hx-target` = card/panel + `hx-swap="outerHTML"`; server returns the updated fragment on 200. Failures NEVER use 4xx (htmx drops those bodies silently via `responseError`): they return `200 + HX-Reswap: none` — target untouched — with the message via an `HX-Trigger` toast event plus an OOB `#toast` patch. Success returns the fragment plus a toast trigger (the toast outlives the next SSE re-render). Single implementation in `src/routes/htmx.rs`; every fragment endpoint (assign, zone, block, admin writes) follows it. Detect htmx via the `HX-Request` header.
+- Edit-safe swaps: `htmx:sseBeforeMessage` + `preventDefault()` drops `card` swaps for cards with an open zone/assign form, focused field, or dirty inputs — a stale card beats a wiped form. Dropped `snapshot`s are deferred (newest wins) and applied on the next `htmx:afterSettle` once nothing is edited, so convergence updates are never lost; the `#live-count` header is recomputed from the rendered cards on every settle. Bulk checkbox selections are tracked by pid and re-applied after any grid swap.
 - petite-vue + Chart.js islands: never inside `hx-swap` target; if unavoidable, `hx-preserve` + stable `id`. All JS vendored under `/static/vendor` (pinned versions via `scripts/vendor.sh`).
 
 ## 5. Styling (Tailwind CSS only)
 
-- Styling: vendored Tailwind browser build (`static/vendor/tailwind-browser.js`, no build step, no runtime CDN); app classes composed with `@apply` in the shared `templates/_tw.html` partial. No custom stylesheet except chart canvas tweaks.
+- Styling: compiled Tailwind bundle (`assets/app.css` → `static/app.css` via `build.rs`, no runtime browser build, no CDN CSS); app classes composed with `@apply` in the stylesheet source. No custom stylesheet except chart canvas tweaks.
 - Tokens: default palette; zone `below=sky-600`, `in=emerald-600`, `above=rose-600`, `weak=gray-400`, stale ring `amber-400`; cards `rounded-xl shadow bg-white p-4`; header `sticky top-0 backdrop-blur bg-white/80`.
 - Dark mode: not in v1 (light only). Responsive: 1→2→3→4 col grid breakpoints above. Focus-visible rings on all buttons for keyboard volunteers.
 

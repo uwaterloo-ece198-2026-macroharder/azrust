@@ -1,4 +1,5 @@
-use axum::extract::{Path, Query, State};
+use super::extract::EnvelopeQuery;
+use axum::extract::{Path, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -30,7 +31,7 @@ pub async fn records(
     State(state): State<AppState>,
     _auth: InstructorAuth,
     Path(pid): Path<i64>,
-    Query(q): Query<RecordsQuery>,
+    EnvelopeQuery(q): EnvelopeQuery<RecordsQuery>,
 ) -> Result<Response, AppError> {
     let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM participants WHERE id = $1)")
         .bind(pid)
@@ -149,7 +150,7 @@ pub async fn export(
     State(state): State<AppState>,
     _auth: InstructorAuth,
     Path(sid): Path<i64>,
-    Query(q): Query<ExportQuery>,
+    EnvelopeQuery(q): EnvelopeQuery<ExportQuery>,
 ) -> Result<Response, AppError> {
     let sum = summary::session_summary(&state.pool, sid).await?;
     match q.format.as_deref().unwrap_or("json") {

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
@@ -20,6 +20,10 @@ pub struct LiveEntry {
     pub last_seen: chrono::DateTime<chrono::Utc>,
     pub attention: f32,
     pub dirty: bool,
+    /// Staleness last announced to SSE clients. Lets the broadcast tick
+    /// re-emit a card when it flips fresh→stale with no new frames —
+    /// otherwise a disconnected device would never render as stale.
+    pub stale_emitted: bool,
 }
 
 impl LiveEntry {
@@ -77,6 +81,7 @@ impl LiveState {
             last_seen: chrono::Utc::now(),
             attention: 0.0,
             dirty: false,
+            stale_emitted: false,
         });
         e.code = code.to_string();
         if activity.is_some() {
@@ -109,19 +114,88 @@ impl LiveState {
     }
 
     /// Collect dirty ids and clear flags (called once per broadcast tick).
+    /// Entries also qualify when their *staleness* flipped since the last
+    /// drain with no new frames (fresh→stale on disconnect): staleness is
+    /// derived at render time, so without this nothing would ever re-render
+    /// a silent device into its stale state.
     pub fn take_dirty(&self) -> Vec<i64> {
+        let now = Instant::now();
         let mut map = match self.inner.write() {
             Ok(m) => m,
             Err(_) => return Vec::new(),
         };
         let mut ids = Vec::new();
         for (id, e) in map.iter_mut() {
+            let stale = e.is_stale(now);
             if e.dirty {
                 e.dirty = false;
+                e.stale_emitted = stale;
+                ids.push(*id);
+            } else if stale != e.stale_emitted {
+                e.stale_emitted = stale;
                 ids.push(*id);
             }
         }
         ids
+    }
+
+    /// Current participant id set (membership tracking for snapshots).
+    pub fn ids(&self) -> HashSet<i64> {
+        self.inner
+            .read()
+            .map(|m| m.keys().copied().collect())
+            .unwrap_or_default()
+    }
+
+    /// Test hook: age an entry without new frames (drives stale-flip tests).
+    #[cfg(test)]
+    pub fn set_last_frame_at(&self, participant_id: i64, at: Instant) {
+        if let Ok(mut map) = self.inner.write() {
+            if let Some(e) = map.get_mut(&participant_id) {
+                e.last_frame_at = at;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// A device that goes silent must re-emit once it flips fresh→stale,
+    /// with no new frames arriving — otherwise the grid never marks it.
+    #[test]
+    fn stale_flip_rebroadcasts_without_new_frames() {
+        let live = LiveState::default();
+        live.update(7, "P-0007", None, None, None, None);
+        assert_eq!(live.take_dirty(), vec![7]);
+        assert!(live.take_dirty().is_empty(), "quiet while fresh");
+        // silence: 20s pass, no frames
+        live.set_last_frame_at(7, Instant::now() - Duration::from_secs(20));
+        assert_eq!(live.take_dirty(), vec![7], "stale flip re-emits");
+        assert!(
+            live.take_dirty().is_empty(),
+            "announced once, then quiet again"
+        );
+    }
+
+    #[test]
+    fn fresh_update_after_stale_announces_fresh() {
+        let live = LiveState::default();
+        live.update_at(
+            7,
+            "P-0007",
+            None,
+            None,
+            None,
+            None,
+            Instant::now() - Duration::from_secs(20),
+        );
+        assert_eq!(live.take_dirty(), vec![7]);
+        live.update(7, "P-0007", None, None, None, None);
+        assert_eq!(live.take_dirty(), vec![7], "fresh frames re-emit");
+        assert!(live.take_dirty().is_empty());
     }
 }
 

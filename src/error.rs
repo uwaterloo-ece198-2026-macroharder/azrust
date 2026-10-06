@@ -92,10 +92,21 @@ impl AppError {
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let status = self.status();
+        // Storage/driver internals must never reach clients (bands, apps,
+        // browsers). The detail is logged here, at the response boundary, so
+        // every internal failure is recorded exactly once even when the
+        // handler didn't log it — the client just gets a generic message.
+        let message = match &self {
+            Self::Internal(detail) => {
+                tracing::error!(error = %detail, "internal error");
+                "internal error".to_string()
+            }
+            other => other.message().to_string(),
+        };
         let body = Json(json!({
             "type": "error",
             "code": self.code(),
-            "message": self.message(),
+            "message": message,
         }));
         let mut response = (status, body).into_response();
         if matches!(self, Self::RateLimited(_)) {

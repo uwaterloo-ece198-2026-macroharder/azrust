@@ -12,10 +12,33 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # build.rs compiles assets/app.css → static/app.css via the standalone
+      # Tailwind CLI (pinned release, no Node needed).
+      - name: Install Tailwind CLI
+        run: scripts/fetch-tailwind.sh
+      # No DB needed: unit tests + SVM suite guard the build before release.
+      - name: Fast checks
+        run: cargo test --lib
       - name: Release build
         run: cargo build --release
-      - name: Upload binary
+      # The server reads ./static from the working directory at runtime
+      # (compiled app.css + vendored JS); templates and migrations are
+      # baked into the binary, so only the binary + static/ ship.
+      - name: Stage artifact
+        run: |
+          mkdir -p dist/static
+          cp target/release/ece198-macroharder-azrust dist/
+          cp static/app.css static/chart.js static/toast.js dist/static/
+          cp -r static/vendor dist/static/vendor
+          find dist -name '.DS_Store' -delete
+          cat > dist/README <<'EOF'
+          Azrust release bundle.
+          Run from this directory: DATABASE_URL=postgres://... ./ece198-macroharder-azrust
+          The server serves ./static itself (app.css + vendored JS); keep the
+          dist layout intact.
+          EOF
+      - name: Upload bundle
         uses: actions/upload-artifact@v4
         with:
           name: azrust-linux-x64
-          path: target/release/ece198-macroharder-azrust
+          path: dist/
