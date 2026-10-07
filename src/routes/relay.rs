@@ -11,7 +11,7 @@ use crate::state::{now_ms, AppState};
 use super::ingest_http::MAX_BODY_BYTES;
 
 async fn device_id(pool: &sqlx::PgPool, token: &str) -> Result<i64, AppError> {
-    sqlx::query_scalar::<_, i64>("SELECT id FROM devices WHERE token_hash=$1")
+    sqlx::query_scalar::<_, i64>("SELECT id FROM devices WHERE token_hash=$1 AND retired_at IS NULL")
         .bind(sha256_hex(token))
         .fetch_optional(pool)
         .await

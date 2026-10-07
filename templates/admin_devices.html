@@ -33,6 +33,7 @@
                     <tr>
                         <th>Hardware ID</th>
                         <th>Linked to</th>
+                        <th></th>
                     </tr>
                 </thead>
                 <tbody id="d-rows">
@@ -40,11 +41,70 @@
                     <tr>
                         <td>{{ d.hw }}</td>
                         <td>{{ d.linked }}</td>
+                        <td>
+                            {% if d.is_linked %}<form
+                                method="post"
+                                action="/admin/devices/{{ d.id }}/unlink"
+                                hx-post="/admin/devices/{{ d.id }}/unlink"
+                                hx-target="closest tr"
+                                hx-swap="outerHTML"
+                            >
+                                <button class="btn btn-ghost btn-sm">Unlink</button>
+                            </form>{% endif %}<form
+                                method="post"
+                                action="/admin/devices/{{ d.id }}/retire"
+                                hx-post="/admin/devices/{{ d.id }}/retire"
+                                hx-target="closest tr"
+                                hx-swap="outerHTML"
+                            >
+                                <button class="btn btn-ghost btn-sm">Retire</button>
+                            </form>
+                            <form
+                                method="post"
+                                action="/admin/devices/{{ d.id }}/rotate"
+                                hx-post="/admin/devices/{{ d.id }}/rotate"
+                                hx-target="closest tr"
+                                hx-swap="outerHTML"
+                            >
+                                <input class="field" name="token" placeholder="new token" aria-label="New device token" required /><button class="btn btn-ghost btn-sm">Rotate token</button>
+                            </form>
+                        </td>
                     </tr>
                     {% endfor %}
                 </tbody>
             </table>
             </div>
+            {% if !retired.is_empty() %}
+            <h2>Retired</h2>
+            <div class="tbl-wrap">
+            <table class="tbl">
+                <thead>
+                    <tr>
+                        <th>Hardware ID</th>
+                        <th></th>
+                    </tr>
+                </thead>
+                <tbody id="d-retired">
+                    {% for d in retired %}
+                    <tr>
+                        <td>{{ d.hw }}</td>
+                        <td>
+                            <form
+                                method="post"
+                                action="/admin/devices/{{ d.id }}/restore"
+                                hx-post="/admin/devices/{{ d.id }}/restore"
+                                hx-target="closest tr"
+                                hx-swap="outerHTML"
+                            >
+                                <button class="btn btn-ghost btn-sm">Restore</button>
+                            </form>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+            </div>
+            {% endif %}
             <!-- Feedback toast for register results (see /static/toast.js). -->
             <div id="toast" class="hidden" aria-live="polite" role="status"></div>
         </main>

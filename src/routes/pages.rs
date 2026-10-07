@@ -7,7 +7,7 @@ use axum::response::{Html, IntoResponse, Response};
 use serde::Deserialize;
 
 use super::extract::{EnvelopeForm, FragmentForm};
-use super::htmx::form_err;
+use super::htmx::{form_err, is_htmx, with_success_toast};
 use crate::auth::guard::{InstructorAuth, InstructorPageAuth};
 use crate::dashboard;
 use crate::error::AppError;
@@ -273,6 +273,8 @@ struct SessionRow {
     block: String,
     participants: i64,
     frames: i64,
+    /// Drives the per-row Cancel button: only the open session offers it.
+    is_open: bool,
 }
 
 pub async fn sessions(
@@ -301,15 +303,19 @@ pub async fn sessions(
             open_sid,
             sessions: rows
                 .into_iter()
-                .map(|(id, started, ended, block, participants, frames)| SessionRow {
-                    id,
-                    started: started.format("%Y-%m-%d %H:%M").to_string(),
-                    ended: ended
-                        .map(|e| e.format("%Y-%m-%d %H:%M").to_string())
-                        .unwrap_or_else(|| "open".to_string()),
-                    block: block.unwrap_or_else(|| "—".to_string()),
-                    participants: participants.unwrap_or(0),
-                    frames: frames.unwrap_or(0),
+                .map(|(id, started, ended, block, participants, frames)| {
+                    let is_open = ended.is_none();
+                    SessionRow {
+                        id,
+                        started: started.format("%Y-%m-%d %H:%M").to_string(),
+                        ended: ended
+                            .map(|e| e.format("%Y-%m-%d %H:%M").to_string())
+                            .unwrap_or_else(|| "open".to_string()),
+                        block: block.unwrap_or_else(|| "—".to_string()),
+                        participants: participants.unwrap_or(0),
+                        frames: frames.unwrap_or(0),
+                        is_open,
+                    }
                 })
                 .collect(),
         }
@@ -434,6 +440,60 @@ pub async fn start_session(
     }
 }
 
+/// Cancel a session: hard delete, scoped to open sessions with no recorded
+/// data (no records, assignments, or zones). One atomic statement, so a
+/// concurrent ingest/assign either lands first (→ 409) or never sees the
+/// row. Ended sessions and sessions with data can only be ended, never
+/// erased — history stays trustworthy.
+pub async fn cancel_session(
+    State(state): State<AppState>,
+    _auth: InstructorAuth,
+    Path(sid): Path<i64>,
+) -> Result<Response, AppError> {
+    let deleted: Option<bool> = sqlx::query_scalar(
+        "DELETE FROM sessions WHERE id = $1 AND ended_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM records WHERE session_id = $1)
+         AND NOT EXISTS (SELECT 1 FROM assignments WHERE session_id = $1)
+         AND NOT EXISTS (SELECT 1 FROM session_zones WHERE session_id = $1)
+         RETURNING true",
+    )
+    .bind(sid)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?
+    .flatten();
+    if deleted == Some(true) {
+        tracing::info!(sid, by = %_auth.0.username, "session cancelled");
+        return Ok((StatusCode::SEE_OTHER, [("location", "/sessions")], "").into_response());
+    }
+    // Distinguish unknown / ended / has-data for a useful message.
+    let row: Option<(bool, i64)> = sqlx::query_as(
+        "SELECT ended_at IS NOT NULL,
+            (SELECT COUNT(*) FROM records WHERE session_id = $1) +
+            (SELECT COUNT(*) FROM assignments WHERE session_id = $1) +
+            (SELECT COUNT(*) FROM session_zones WHERE session_id = $1)
+         FROM sessions WHERE id = $1",
+    )
+    .bind(sid)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?;
+    match row {
+        None => {
+            tracing::warn!(sid, by = %_auth.0.username, "cancel rejected: unknown_session");
+            Err(AppError::NotFound("unknown session".to_string()))
+        }
+        Some((true, _)) => {
+            tracing::warn!(sid, by = %_auth.0.username, "cancel rejected: already_ended");
+            Err(AppError::Conflict("session already ended".to_string()))
+        }
+        Some((false, _)) => {
+            tracing::warn!(sid, by = %_auth.0.username, "cancel rejected: has_data");
+            Err(AppError::Conflict("session already has data — end it instead".to_string()))
+        }
+    }
+}
+
 /// End a session.
 pub async fn end_session(
     State(state): State<AppState>,
@@ -534,6 +594,7 @@ pub async fn set_block(
 #[template(path = "admin_participants.html")]
 struct AdminParticipantsTemplate {
     rows: Vec<AdminParticipantRow>,
+    archived: Vec<ArchivedParticipantRow>,
 }
 
 struct AdminParticipantRow {
@@ -542,6 +603,66 @@ struct AdminParticipantRow {
     rest: String,
     max: String,
     device: String,
+    linked: bool,
+}
+
+struct ArchivedParticipantRow {
+    id: i64,
+    code: String,
+    rest: String,
+    max: String,
+}
+
+/// Canonical active-participant row: every table render and every htmx
+/// fragment shares it, so swapped-in rows keep working controls. `oob`
+/// appends the row to another table instead (restore/unarchive flows).
+fn participant_row_html(
+    id: i64,
+    code: &str,
+    rest: &str,
+    max: &str,
+    device: &str,
+    linked: bool,
+    oob: Option<&str>,
+) -> String {
+    let oob_attr = oob
+        .map(|t| format!(" hx-swap-oob=\"{t}\""))
+        .unwrap_or_default();
+    let unlink = linked
+        .then(|| {
+            format!(
+                "<form method=\"post\" action=\"/admin/participants/{id}/unlink\" \
+                 hx-post=\"/admin/participants/{id}/unlink\" hx-target=\"closest tr\" hx-swap=\"outerHTML\">\
+                 <button class=\"btn btn-ghost btn-sm\">Unlink</button></form>"
+            )
+        })
+        .unwrap_or_default();
+    format!(
+        "<tr{oob_attr}><td>{code}</td><td>{rest}</td><td>{max}</td><td>{device}</td><td>\
+         <button class=\"btn btn-ghost btn-sm\" type=\"button\" \
+         onclick=\"document.getElementById('edit-p-{id}').classList.toggle('hidden')\">Edit</button>\
+         <button class=\"btn btn-ghost btn-sm\" type=\"button\" \
+         onclick=\"document.getElementById('link-p-{id}').classList.toggle('hidden')\">Link</button>\
+         {unlink}\
+         <form method=\"post\" action=\"/admin/participants/{id}/archive\" \
+         hx-post=\"/admin/participants/{id}/archive\" hx-target=\"closest tr\" hx-swap=\"outerHTML\">\
+         <button class=\"btn btn-ghost btn-sm\">Archive</button></form>\
+         <form id=\"edit-p-{id}\" class=\"hidden\" method=\"post\" action=\"/admin/participants/{id}/update\" \
+         hx-post=\"/admin/participants/{id}/update\" hx-target=\"closest tr\" hx-swap=\"outerHTML\">\
+         <input class=\"field\" name=\"rest_hr\" type=\"number\" placeholder=\"rest HR\" aria-label=\"Rest HR\"/>\
+         <input class=\"field\" name=\"max_hr\" type=\"number\" placeholder=\"max HR\" aria-label=\"Max HR\"/>\
+         <button class=\"btn btn-primary btn-sm\">Save</button></form>\
+         <form id=\"link-p-{id}\" class=\"hidden\" method=\"post\" action=\"/admin/participants/{id}/link\" \
+         hx-post=\"/admin/participants/{id}/link\" hx-target=\"closest tr\" hx-swap=\"outerHTML\">\
+         <input class=\"field\" name=\"hw_id\" placeholder=\"hardware ID\" aria-label=\"Hardware ID\"/>\
+         <input class=\"field\" name=\"device_token\" placeholder=\"device token\" aria-label=\"Device token\"/>\
+         <button class=\"btn btn-primary btn-sm\">Link</button></form>\
+         </td></tr>",
+        code = dashboard::html_escape(code),
+        rest = dashboard::html_escape(rest),
+        max = dashboard::html_escape(max),
+        device = dashboard::html_escape(device),
+    )
 }
 
 pub async fn admin_participants(
@@ -557,6 +678,13 @@ pub async fn admin_participants(
     .fetch_all(&state.pool)
     .await
     .map_err(|e| AppError::Internal(e.to_string()))?;
+    let archived: Vec<(i64, String, Option<i32>, Option<i32>)> = sqlx::query_as(
+        "SELECT id, code, rest_hr, max_hr FROM participants
+         WHERE archived_at IS NOT NULL ORDER BY code",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?;
     let opt = |o: Option<i32>| o.map(|v| v.to_string()).unwrap_or_else(|| "—".to_string());
     Ok(Html(
         AdminParticipantsTemplate {
@@ -567,7 +695,17 @@ pub async fn admin_participants(
                     code,
                     rest: opt(rest),
                     max: opt(max),
+                    linked: device.is_some(),
                     device: device.unwrap_or_else(|| "—".to_string()),
+                })
+                .collect(),
+            archived: archived
+                .into_iter()
+                .map(|(id, code, rest, max)| ArchivedParticipantRow {
+                    id,
+                    code,
+                    rest: opt(rest),
+                    max: opt(max),
                 })
                 .collect(),
         }
@@ -623,16 +761,14 @@ pub async fn admin_create_participant(
     match r {
         Ok(id) if headers.contains_key("hx-request") => {
             tracing::info!(code = %f.code.trim(), id, by = %_auth.0.username, "participant created");
-            Ok(Html(format!(
-                "<tr><td>{}</td><td>{}</td><td>{}</td><td>—</td>\
-                 <td><form method=\"post\" action=\"/admin/participants/{}/archive\" \
-                 hx-post=\"/admin/participants/{}/archive\" hx-target=\"closest tr\" hx-swap=\"outerHTML\">\
-                 <button class=\"btn btn-ghost btn-sm\">Archive</button></form></td></tr>",
-                dashboard::html_escape(f.code.trim()),
-                dashboard::html_escape(&rest_txt),
-                dashboard::html_escape(&max_txt),
+            Ok(Html(participant_row_html(
                 id,
-                id
+                f.code.trim(),
+                &rest_txt,
+                &max_txt,
+                "—",
+                false,
+                None,
             ))
             .into_response())
         }
@@ -678,26 +814,300 @@ pub async fn admin_archive_participant(
     Ok((StatusCode::SEE_OTHER, [("location", "/admin/participants")], "").into_response())
 }
 
+#[derive(Deserialize)]
+pub struct ParticipantUpdateForm {
+    pub rest_hr: Option<String>,
+    pub max_hr: Option<String>,
+}
+
+/// Edit rest/max HR (codes are identity and never renamed; blank means
+/// "no change", so a half-filled save can't wipe the other value).
+pub async fn admin_update_participant(
+    State(state): State<AppState>,
+    _auth: InstructorAuth,
+    headers: HeaderMap,
+    Path(pid): Path<i64>,
+    FragmentForm(f): FragmentForm<ParticipantUpdateForm>,
+) -> Result<Response, AppError> {
+    let cur: Option<(String, Option<i32>, Option<i32>)> = sqlx::query_as(
+        "SELECT code, rest_hr, max_hr FROM participants WHERE id = $1 AND archived_at IS NULL",
+    )
+    .bind(pid)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?;
+    let Some((code, cur_rest, cur_max)) = cur else {
+        return Ok(form_err(&headers, AppError::NotFound("unknown participant".to_string())));
+    };
+    let rest_hr = match f.rest_hr.map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) {
+        None => cur_rest,
+        Some(v) => match v.parse::<i32>() {
+            Ok(n) => Some(n),
+            Err(_) => return Ok(form_err(&headers, AppError::BadRequest("bad integer".to_string()))),
+        },
+    };
+    let max_hr = match f.max_hr.map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) {
+        None => cur_max,
+        Some(v) => match v.parse::<i32>() {
+            Ok(n) => Some(n),
+            Err(_) => return Ok(form_err(&headers, AppError::BadRequest("bad integer".to_string()))),
+        },
+    };
+    sqlx::query("UPDATE participants SET rest_hr = $1, max_hr = $2 WHERE id = $3")
+        .bind(rest_hr)
+        .bind(max_hr)
+        .bind(pid)
+        .execute(&state.pool)
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+    let txt = |o: Option<i32>| o.map(|v| v.to_string()).unwrap_or_else(|| "—".to_string());
+    let device: Option<String> = sqlx::query_scalar(
+        "SELECT d.hw_id FROM device_links l JOIN devices d ON d.id = l.device_id
+         WHERE l.participant_id = $1 AND l.unlinked_at IS NULL",
+    )
+    .bind(pid)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?
+    .flatten();
+    tracing::info!(pid, by = %_auth.0.username, "participant updated");
+    if !is_htmx(&headers) {
+        return Ok((StatusCode::SEE_OTHER, [("location", "/admin/participants")], "").into_response());
+    }
+    let toast = format!("Updated {code}");
+    let resp = (
+        StatusCode::OK,
+        Html(participant_row_html(
+            pid,
+            &code,
+            &txt(rest_hr),
+            &txt(max_hr),
+            device.as_deref().unwrap_or("—"),
+            device.is_some(),
+            None,
+        )),
+    )
+        .into_response();
+    Ok(with_success_toast(resp, &headers, &toast))
+}
+
+/// Restore an archived participant. htmx moves the row back to the active
+/// table (empty main swap removes the archived row, OOB appends the active
+/// one); plain posts redirect.
+pub async fn admin_unarchive_participant(
+    State(state): State<AppState>,
+    _auth: InstructorAuth,
+    headers: HeaderMap,
+    Path(pid): Path<i64>,
+) -> Result<Response, AppError> {
+    let row: Option<(String, Option<i32>, Option<i32>)> = sqlx::query_as(
+        "UPDATE participants SET archived_at = NULL
+         WHERE id = $1 AND archived_at IS NOT NULL
+         RETURNING code, rest_hr, max_hr",
+    )
+    .bind(pid)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?;
+    let Some((code, rest_hr, max_hr)) = row else {
+        tracing::warn!(pid, by = %_auth.0.username, "unarchive rejected: unknown_participant");
+        return Ok(form_err(&headers, AppError::NotFound("unknown participant".to_string())));
+    };
+    tracing::info!(pid, code = %code, by = %_auth.0.username, "participant restored");
+    if !is_htmx(&headers) {
+        return Ok((StatusCode::SEE_OTHER, [("location", "/admin/participants")], "").into_response());
+    }
+    let txt = |o: Option<i32>| o.map(|v| v.to_string()).unwrap_or_else(|| "—".to_string());
+    let device: Option<String> = sqlx::query_scalar(
+        "SELECT d.hw_id FROM device_links l JOIN devices d ON d.id = l.device_id
+         WHERE l.participant_id = $1 AND l.unlinked_at IS NULL",
+    )
+    .bind(pid)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?
+    .flatten();
+    let body = participant_row_html(
+        pid,
+        &code,
+        &txt(rest_hr),
+        &txt(max_hr),
+        device.as_deref().unwrap_or("—"),
+        device.is_some(),
+        Some("beforeend:#p-rows"),
+    );
+    let resp = (StatusCode::OK, Html(body)).into_response();
+    Ok(with_success_toast(resp, &headers, &format!("Restored {code}")))
+}
+
+#[derive(Deserialize)]
+pub struct ParticipantLinkForm {
+    pub hw_id: String,
+    pub device_token: String,
+}
+
+/// Link a band to this participant from the admin UI (band swaps mid-class
+/// for passive users). Same core + messages as the JSON admin endpoint.
+pub async fn admin_link_participant(
+    State(state): State<AppState>,
+    _auth: InstructorAuth,
+    headers: HeaderMap,
+    Path(pid): Path<i64>,
+    FragmentForm(f): FragmentForm<ParticipantLinkForm>,
+) -> Result<Response, AppError> {
+    let row: Option<(String, Option<i32>, Option<i32>)> = sqlx::query_as(
+        "SELECT code, rest_hr, max_hr FROM participants WHERE id = $1 AND archived_at IS NULL",
+    )
+    .bind(pid)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?;
+    let Some((code, rest_hr, max_hr)) = row else {
+        return Ok(form_err(&headers, AppError::NotFound("unknown participant".to_string())));
+    };
+    let device_id = match super::admin::resolve_device(&state.pool, &f.hw_id, &f.device_token).await {
+        Ok(d) => d,
+        Err(e) => return Ok(form_err(&headers, e)),
+    };
+    if let Err(e) = super::admin::insert_link(&state.pool, device_id, pid).await {
+        return Ok(form_err(&headers, e));
+    }
+    let txt = |o: Option<i32>| o.map(|v| v.to_string()).unwrap_or_else(|| "—".to_string());
+    tracing::info!(by = %_auth.0.username, device_id, pid, "admin linked device (fragment)");
+    if !is_htmx(&headers) {
+        return Ok((StatusCode::SEE_OTHER, [("location", "/admin/participants")], "").into_response());
+    }
+    let toast = format!("Linked {} to {code}", f.hw_id.trim());
+    let resp = (
+        StatusCode::OK,
+        Html(participant_row_html(
+            pid,
+            &code,
+            &txt(rest_hr),
+            &txt(max_hr),
+            f.hw_id.trim(),
+            true,
+            None,
+        )),
+    )
+        .into_response();
+    Ok(with_success_toast(resp, &headers, &toast))
+}
+
+/// Unlink this participant's band (fragment twin of the device-page unlink).
+pub async fn admin_unlink_participant(
+    State(state): State<AppState>,
+    _auth: InstructorAuth,
+    headers: HeaderMap,
+    Path(pid): Path<i64>,
+) -> Result<Response, AppError> {
+    let row: Option<(String, Option<i32>, Option<i32>)> = sqlx::query_as(
+        "SELECT code, rest_hr, max_hr FROM participants WHERE id = $1 AND archived_at IS NULL",
+    )
+    .bind(pid)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?;
+    let Some((code, rest_hr, max_hr)) = row else {
+        return Ok(form_err(&headers, AppError::NotFound("unknown participant".to_string())));
+    };
+    let (device_id, _) = match super::admin::unlink_by_participant(&state.pool, pid).await {
+        Ok(v) => v,
+        Err(e) => return Ok(form_err(&headers, e)),
+    };
+    let txt = |o: Option<i32>| o.map(|v| v.to_string()).unwrap_or_else(|| "—".to_string());
+    tracing::info!(by = %_auth.0.username, device_id, pid, "admin unlinked participant (fragment)");
+    if !is_htmx(&headers) {
+        return Ok((StatusCode::SEE_OTHER, [("location", "/admin/participants")], "").into_response());
+    }
+    let resp = (
+        StatusCode::OK,
+        Html(participant_row_html(pid, &code, &txt(rest_hr), &txt(max_hr), "—", false, None)),
+    )
+        .into_response();
+    Ok(with_success_toast(resp, &headers, &format!("Unlinked {code}")))
+}
+
 #[derive(Template)]
 #[template(path = "admin_devices.html")]
 struct AdminDevicesTemplate {
     rows: Vec<AdminDeviceRow>,
+    retired: Vec<RetiredDeviceRow>,
 }
 
 struct AdminDeviceRow {
+    id: i64,
     hw: String,
     linked: String,
+    is_linked: bool,
+}
+
+struct RetiredDeviceRow {
+    id: i64,
+    hw: String,
+}
+
+/// Canonical active-device row (table + fragments share it). `oob` appends
+/// elsewhere instead (restore flow).
+fn device_row_html(id: i64, hw: &str, linked: &str, is_linked: bool, oob: Option<&str>) -> String {
+    let oob_attr = oob
+        .map(|t| format!(" hx-swap-oob=\"{t}\""))
+        .unwrap_or_default();
+    let unlink = is_linked
+        .then(|| {
+            format!(
+                "<form method=\"post\" action=\"/admin/devices/{id}/unlink\" \
+                 hx-post=\"/admin/devices/{id}/unlink\" hx-target=\"closest tr\" hx-swap=\"outerHTML\">\
+                 <button class=\"btn btn-ghost btn-sm\">Unlink</button></form>"
+            )
+        })
+        .unwrap_or_default();
+    format!(
+        "<tr{oob_attr}><td>{hw}</td><td>{linked}</td><td>\
+         {unlink}\
+         <form method=\"post\" action=\"/admin/devices/{id}/retire\" \
+         hx-post=\"/admin/devices/{id}/retire\" hx-target=\"closest tr\" hx-swap=\"outerHTML\">\
+         <button class=\"btn btn-ghost btn-sm\">Retire</button></form>\
+         <form method=\"post\" action=\"/admin/devices/{id}/rotate\" \
+         hx-post=\"/admin/devices/{id}/rotate\" hx-target=\"closest tr\" hx-swap=\"outerHTML\">\
+         <input class=\"field\" name=\"token\" placeholder=\"new token\" aria-label=\"New device token\" required/>\
+         <button class=\"btn btn-ghost btn-sm\">Rotate token</button></form>\
+         </td></tr>",
+        hw = dashboard::html_escape(hw),
+        linked = dashboard::html_escape(linked),
+    )
+}
+
+/// Retired-device row: Restore only.
+fn retired_device_row_html(id: i64, hw: &str, oob: Option<&str>) -> String {
+    let oob_attr = oob
+        .map(|t| format!(" hx-swap-oob=\"{t}\""))
+        .unwrap_or_default();
+    format!(
+        "<tr{oob_attr}><td>{hw}</td><td>\
+         <form method=\"post\" action=\"/admin/devices/{id}/restore\" \
+         hx-post=\"/admin/devices/{id}/restore\" hx-target=\"closest tr\" hx-swap=\"outerHTML\">\
+         <button class=\"btn btn-ghost btn-sm\">Restore</button></form>\
+         </td></tr>",
+        hw = dashboard::html_escape(hw),
+    )
 }
 
 pub async fn admin_devices(
     State(state): State<AppState>,
     _auth: InstructorAuth,
 ) -> Result<Html<String>, AppError> {
-    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
-        "SELECT d.hw_id, p.code FROM devices d
+    let rows: Vec<(i64, String, Option<String>)> = sqlx::query_as(
+        "SELECT d.id, d.hw_id, p.code FROM devices d
          LEFT JOIN device_links l ON l.device_id = d.id AND l.unlinked_at IS NULL
          LEFT JOIN participants p ON p.id = l.participant_id
-         ORDER BY d.hw_id",
+         WHERE d.retired_at IS NULL ORDER BY d.hw_id",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?;
+    let retired: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT id, hw_id FROM devices WHERE retired_at IS NOT NULL ORDER BY hw_id",
     )
     .fetch_all(&state.pool)
     .await
@@ -706,10 +1116,16 @@ pub async fn admin_devices(
         AdminDevicesTemplate {
             rows: rows
                 .into_iter()
-                .map(|(hw, linked)| AdminDeviceRow {
+                .map(|(id, hw, linked)| AdminDeviceRow {
+                    id,
                     hw,
+                    is_linked: linked.is_some(),
                     linked: linked.unwrap_or_else(|| "—".to_string()),
                 })
+                .collect(),
+            retired: retired
+                .into_iter()
+                .map(|(id, hw)| RetiredDeviceRow { id, hw })
                 .collect(),
         }
         .render()
@@ -741,16 +1157,23 @@ pub async fn admin_create_device(
     match r {
         Ok(_) if headers.contains_key("hx-request") => {
             tracing::info!(hw_id = %f.hw_id.trim(), by = %_auth.0.username, "device registered");
+            let id: i64 = sqlx::query_scalar("SELECT id FROM devices WHERE hw_id = $1")
+                .bind(f.hw_id.trim())
+                .fetch_one(&state.pool)
+                .await
+                .map_err(|e| AppError::Internal(e.to_string()))?;
             Ok(Html(format!(
-                "<tr><td>{}</td><td>—</td></tr>\
-             <div id=\"token-banner\" hx-swap-oob=\"true\" class=\"advisory\">\
-             Token for {} (shown once — copy it now): <code>{}</code>\
-             <button type=\"button\" class=\"btn btn-ghost btn-sm\" onclick=\"document.getElementById('token-banner').remove()\" aria-label=\"Dismiss\">Dismiss</button></div>",
-            dashboard::html_escape(f.hw_id.trim()),
-            dashboard::html_escape(f.hw_id.trim()),
-            dashboard::html_escape(&f.token),
-        ))
-        .into_response())
+                "{}{}",
+                device_row_html(id, f.hw_id.trim(), "—", false, None),
+                format!(
+                    "<div id=\"token-banner\" hx-swap-oob=\"true\" class=\"advisory\">\
+                     Token for {} (shown once — copy it now): <code>{}</code>\
+                     <button type=\"button\" class=\"btn btn-ghost btn-sm\" onclick=\"document.getElementById('token-banner').remove()\" aria-label=\"Dismiss\">Dismiss</button></div>",
+                    dashboard::html_escape(f.hw_id.trim()),
+                    dashboard::html_escape(&f.token),
+                ),
+            ))
+            .into_response())
         }
         Ok(_) => {
             tracing::info!(hw_id = %f.hw_id.trim(), by = %_auth.0.username, "device registered");
@@ -771,6 +1194,189 @@ pub async fn admin_create_device(
         }
         Err(e) => Err(AppError::Internal(e.to_string())),
     }
+}
+
+/// Unlink a device from the devices page (fragment twin of the JSON admin
+/// endpoint): the row re-renders unlinked.
+pub async fn admin_unlink_device(
+    State(state): State<AppState>,
+    _auth: InstructorAuth,
+    headers: HeaderMap,
+    Path(dev): Path<i64>,
+) -> Result<Response, AppError> {
+    let hw: Option<String> =
+        sqlx::query_scalar("SELECT hw_id FROM devices WHERE id = $1 AND retired_at IS NULL")
+            .bind(dev)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(|e| AppError::Internal(e.to_string()))?
+            .flatten();
+    let Some(hw) = hw else {
+        return Ok(form_err(&headers, AppError::NotFound("unknown device".to_string())));
+    };
+    if let Err(e) = super::admin::unlink_by_device(&state.pool, dev).await {
+        return Ok(form_err(&headers, e));
+    }
+    tracing::info!(by = %_auth.0.username, device_id = dev, "admin unlinked device (fragment)");
+    if !is_htmx(&headers) {
+        return Ok((StatusCode::SEE_OTHER, [("location", "/admin/devices")], "").into_response());
+    }
+    let resp = (
+        StatusCode::OK,
+        Html(device_row_html(dev, &hw, "—", false, None)),
+    )
+        .into_response();
+    Ok(with_success_toast(resp, &headers, &format!("Unlinked {hw}")))
+}
+
+/// Retire a lost/broken band: it stops authenticating everywhere, history
+/// stays. The active link (if any) is closed — a retired band must not hold
+/// one. htmx moves the row to the retired table; plain posts redirect.
+pub async fn admin_retire_device(
+    State(state): State<AppState>,
+    _auth: InstructorAuth,
+    headers: HeaderMap,
+    Path(dev): Path<i64>,
+) -> Result<Response, AppError> {
+    let hw: Option<String> = sqlx::query_scalar(
+        "UPDATE devices SET retired_at = now() WHERE id = $1 AND retired_at IS NULL RETURNING hw_id",
+    )
+    .bind(dev)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?
+    .flatten();
+    let Some(hw) = hw else {
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM devices WHERE id = $1)")
+            .bind(dev)
+            .fetch_one(&state.pool)
+            .await
+            .map_err(|e| AppError::Internal(e.to_string()))?;
+        let e = if exists {
+            AppError::Conflict("device already retired".to_string())
+        } else {
+            AppError::NotFound("unknown device".to_string())
+        };
+        tracing::warn!(by = %_auth.0.username, device_id = dev, "retire rejected");
+        return Ok(form_err(&headers, e));
+    };
+    let unlinked: u64 = sqlx::query(
+        "UPDATE device_links SET unlinked_at = now() WHERE device_id = $1 AND unlinked_at IS NULL",
+    )
+    .bind(dev)
+    .execute(&state.pool)
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?
+    .rows_affected();
+    tracing::info!(by = %_auth.0.username, device_id = dev, unlinked, "device retired");
+    if !is_htmx(&headers) {
+        return Ok((StatusCode::SEE_OTHER, [("location", "/admin/devices")], "").into_response());
+    }
+    let toast = if unlinked > 0 {
+        format!("Retired {hw} (link removed)")
+    } else {
+        format!("Retired {hw}")
+    };
+    let resp = (
+        StatusCode::OK,
+        Html(retired_device_row_html(dev, &hw, Some("beforeend:#d-retired"))),
+    )
+        .into_response();
+    Ok(with_success_toast(resp, &headers, &toast))
+}
+
+/// Restore a retired band (re-authenticates with its stored token).
+pub async fn admin_restore_device(
+    State(state): State<AppState>,
+    _auth: InstructorAuth,
+    headers: HeaderMap,
+    Path(dev): Path<i64>,
+) -> Result<Response, AppError> {
+    let hw: Option<String> = sqlx::query_scalar(
+        "UPDATE devices SET retired_at = NULL WHERE id = $1 AND retired_at IS NOT NULL RETURNING hw_id",
+    )
+    .bind(dev)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?
+    .flatten();
+    let Some(hw) = hw else {
+        tracing::warn!(by = %_auth.0.username, device_id = dev, "restore rejected: unknown_device");
+        return Ok(form_err(&headers, AppError::NotFound("unknown device".to_string())));
+    };
+    tracing::info!(by = %_auth.0.username, device_id = dev, "device restored");
+    if !is_htmx(&headers) {
+        return Ok((StatusCode::SEE_OTHER, [("location", "/admin/devices")], "").into_response());
+    }
+    let resp = (
+        StatusCode::OK,
+        Html(device_row_html(dev, &hw, "—", false, Some("beforeend:#d-rows"))),
+    )
+        .into_response();
+    Ok(with_success_toast(resp, &headers, &format!("Restored {hw}")))
+}
+
+#[derive(Deserialize)]
+pub struct RotateTokenForm {
+    pub token: String,
+}
+
+/// Rotate a band's token (compromise/reset): the old token stops working
+/// immediately for new connections. Shown once, like registration.
+/// A live WS on the old token stays up until it reconnects.
+pub async fn admin_rotate_token(
+    State(state): State<AppState>,
+    _auth: InstructorAuth,
+    headers: HeaderMap,
+    Path(dev): Path<i64>,
+    FragmentForm(f): FragmentForm<RotateTokenForm>,
+) -> Result<Response, AppError> {
+    if f.token.is_empty() {
+        return Ok(form_err(&headers, AppError::BadRequest("token required".to_string())));
+    }
+    let hw: Option<String> = sqlx::query_scalar(
+        "UPDATE devices SET token_hash = $1 WHERE id = $2 AND retired_at IS NULL RETURNING hw_id",
+    )
+    .bind(crate::routes::sha256_hex(&f.token))
+    .bind(dev)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?
+    .flatten();
+    let Some(hw) = hw else {
+        tracing::warn!(by = %_auth.0.username, device_id = dev, "rotate rejected: unknown_device");
+        return Ok(form_err(&headers, AppError::NotFound("unknown device".to_string())));
+    };
+    tracing::info!(by = %_auth.0.username, device_id = dev, "device token rotated");
+    let toast = format!("Token rotated for {hw}");
+    if !is_htmx(&headers) {
+        return Ok(Html(dashboard::page_shell(
+            "Token rotated",
+            &format!(
+                "<div class=\"advisory\">New token for {} (shown once — copy it now): <code>{}</code></div>\
+                 <p><a href=\"/admin/devices\">Back to devices</a></p>",
+                dashboard::html_escape(&hw),
+                dashboard::html_escape(&f.token),
+            ),
+        ))
+        .into_response());
+    }
+    let mut h = HeaderMap::new();
+    h.insert("hx-trigger", super::htmx::toast_trigger(&toast, "success"));
+    h.insert("hx-reswap", axum::http::HeaderValue::from_static("none"));
+    Ok((
+        StatusCode::OK,
+        h,
+        Html(format!(
+            "<div id=\"token-banner\" hx-swap-oob=\"true\" class=\"advisory\">\
+             New token for {} (shown once — copy it now): <code>{}</code>\
+             <button type=\"button\" class=\"btn btn-ghost btn-sm\" onclick=\"document.getElementById('token-banner').remove()\" aria-label=\"Dismiss\">Dismiss</button></div>{}",
+            dashboard::html_escape(&hw),
+            dashboard::html_escape(&f.token),
+            super::htmx::toast_oob(&toast, "success"),
+        )),
+    )
+        .into_response())
 }
 
 #[derive(Template)]

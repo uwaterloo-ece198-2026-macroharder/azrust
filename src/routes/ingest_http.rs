@@ -31,7 +31,7 @@ pub async fn ingest(
         tracing::warn!("ingest rejected: no_bearer");
         AppError::Unauthorized("missing or invalid authorization".to_string())
     })?;
-    let device_id: Option<i64> = sqlx::query_scalar("SELECT id FROM devices WHERE token_hash=$1")
+    let device_id: Option<i64> = sqlx::query_scalar("SELECT id FROM devices WHERE token_hash=$1 AND retired_at IS NULL")
         .bind(sha256_hex(token))
         .fetch_optional(&state.pool)
         .await

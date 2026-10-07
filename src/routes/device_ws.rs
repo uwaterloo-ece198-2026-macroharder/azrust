@@ -41,7 +41,8 @@ async fn send(socket: &mut WebSocket, msg: &ServerMessage) -> bool {
 }
 
 async fn lookup_device(pool: &sqlx::PgPool, token: &str) -> Option<i64> {
-    sqlx::query_scalar::<_, i64>("SELECT id FROM devices WHERE token_hash=$1")
+    // Retired bands stop authenticating (history stays queryable).
+    sqlx::query_scalar::<_, i64>("SELECT id FROM devices WHERE token_hash=$1 AND retired_at IS NULL")
         .bind(sha256_hex(token))
         .fetch_optional(pool)
         .await

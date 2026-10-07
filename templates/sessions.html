@@ -50,7 +50,16 @@
                         <td>{{ s.block }}</td>
                         <td>{{ s.participants }}</td>
                         <td>{{ s.frames }}</td>
-                        <td><a href="/sessions/{{ s.id }}">Review</a></td>
+                        <td><a href="/sessions/{{ s.id }}">Review</a>
+                        {% if s.is_open %}
+                        <form
+                            method="post"
+                            action="/sessions/{{ s.id }}/cancel"
+                            onsubmit="return confirm('Cancel session {{ s.id }}? Only sessions with no recorded data can be cancelled.');"
+                        >
+                            <button class="btn btn-danger btn-sm">Cancel</button>
+                        </form>
+                        {% endif %}</td>
                     </tr>
                     {% endfor %}
                 </tbody>

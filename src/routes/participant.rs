@@ -1,14 +1,13 @@
+use super::admin::{insert_link, resolve_device, unlink_by_participant};
 use super::extract::EnvelopeJson;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
-use sqlx::Row;
 
 use crate::auth::guard::AppAuth;
 use crate::error::AppError;
-use crate::routes::sha256_hex;
 use crate::state::AppState;
 
 #[derive(Deserialize)]
@@ -99,40 +98,22 @@ pub async fn link(
     auth: AppAuth,
     EnvelopeJson(b): EnvelopeJson<LinkBody>,
 ) -> Result<Response, AppError> {
-    let dev: Option<(i64, String)> =
-        sqlx::query_as("SELECT id, token_hash FROM devices WHERE hw_id = $1")
-            .bind(b.hw_id.trim())
-            .fetch_optional(&state.pool)
-            .await
-            .map_err(|e| AppError::Internal(e.to_string()))?;
-    let Some((device_id, stored)) = dev else {
-        tracing::warn!(username = %auth.username, hw_id = %b.hw_id.trim(), "link rejected: unknown_device");
-        return Err(AppError::NotFound("unknown device".to_string()));
+    let device_id = match resolve_device(&state.pool, &b.hw_id, &b.device_token).await {
+        Ok(d) => d,
+        Err(e @ AppError::NotFound(_)) => {
+            tracing::warn!(username = %auth.username, hw_id = %b.hw_id.trim(), "link rejected: unknown_device");
+            return Err(e);
+        }
+        Err(e @ AppError::Unauthorized(_)) => {
+            tracing::warn!(username = %auth.username, hw_id = %b.hw_id.trim(), "link rejected: bad_device_token");
+            return Err(e);
+        }
+        Err(e) => return Err(e),
     };
-    if stored != sha256_hex(&b.device_token) {
-        tracing::warn!(username = %auth.username, device_id, "link rejected: bad_device_token");
-        return Err(AppError::Unauthorized("bad device token".to_string()));
-    }
     let Some(pid) = participant_id(&state.pool, auth.user_id).await? else {
         return Err(AppError::BadRequest("no participant profile".to_string()));
     };
-    let row = sqlx::query(
-        "INSERT INTO device_links (device_id, participant_id) VALUES ($1,$2)
-         RETURNING linked_at",
-    )
-    .bind(device_id)
-    .bind(pid)
-    .fetch_one(&state.pool)
-    .await
-    .map_err(|e| {
-        if is_unique_violation(&e) {
-            AppError::Conflict("device or participant already linked".to_string())
-        } else {
-            AppError::Internal(e.to_string())
-        }
-    })?;
-    let linked_at: chrono::DateTime<chrono::Utc> =
-        row.try_get("linked_at").map_err(|e| AppError::Internal(e.to_string()))?;
+    let linked_at = insert_link(&state.pool, device_id, pid).await?;
     tracing::info!(username = %auth.username, device_id, pid, "device linked");
     Ok((
         StatusCode::CREATED,
@@ -154,21 +135,7 @@ pub async fn unlink(
         tracing::warn!(username = %auth.username, "unlink rejected: no_active_link");
         return Err(AppError::NotFound("no active link".to_string()));
     };
-    let row = sqlx::query(
-        "UPDATE device_links SET unlinked_at = now()
-         WHERE participant_id = $1 AND unlinked_at IS NULL
-         RETURNING device_id, unlinked_at",
-    )
-    .bind(pid)
-    .fetch_one(&state.pool)
-    .await
-    .map_err(|_| AppError::NotFound("no active link".to_string()))?;
-    let device_id: i64 = row
-        .try_get("device_id")
-        .map_err(|e| AppError::Internal(e.to_string()))?;
-    let unlinked_at: chrono::DateTime<chrono::Utc> = row
-        .try_get("unlinked_at")
-        .map_err(|e| AppError::Internal(e.to_string()))?;
+    let (device_id, unlinked_at) = unlink_by_participant(&state.pool, pid).await?;
     tracing::info!(username = %auth.username, device_id, pid, "device unlinked");
     Ok(Json(serde_json::json!({
         "device_id": device_id,
@@ -200,9 +167,4 @@ pub async fn delete_account(
         .map_err(|e| AppError::Internal(e.to_string()))?;
     tracing::info!(username = %auth.username, user_id = auth.user_id, "account deleted");
     Ok(StatusCode::NO_CONTENT.into_response())
-}
-
-fn is_unique_violation(e: &sqlx::Error) -> bool {
-    e.as_database_error()
-        .is_some_and(|d| d.code().as_deref() == Some("23505"))
 }

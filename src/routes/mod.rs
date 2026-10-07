@@ -100,12 +100,21 @@ pub fn router(state: AppState) -> Router {
         .route("/sessions", get(pages::sessions).post(pages::start_session))
         .route("/sessions/{id}", get(pages::session_detail))
         .route("/sessions/{id}/end", post(pages::end_session))
+        .route("/sessions/{id}/cancel", post(pages::cancel_session))
         .route("/sessions/{id}/block", post(pages::set_block))
         .route(
             "/admin/participants",
             get(pages::admin_participants).post(pages::admin_create_participant),
         )
         .route("/admin/participants/{id}/archive", post(pages::admin_archive_participant))
+        .route("/admin/participants/{id}/unarchive", post(pages::admin_unarchive_participant))
+        .route("/admin/participants/{id}/update", post(pages::admin_update_participant))
+        .route("/admin/participants/{id}/link", post(pages::admin_link_participant))
+        .route("/admin/participants/{id}/unlink", post(pages::admin_unlink_participant))
+        .route("/admin/devices/{id}/unlink", post(pages::admin_unlink_device))
+        .route("/admin/devices/{id}/retire", post(pages::admin_retire_device))
+        .route("/admin/devices/{id}/restore", post(pages::admin_restore_device))
+        .route("/admin/devices/{id}/rotate", post(pages::admin_rotate_token))
         .route(
             "/admin/devices",
             get(pages::admin_devices).post(pages::admin_create_device),

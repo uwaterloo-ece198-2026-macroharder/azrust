@@ -292,6 +292,8 @@ async fn session_lifecycle_on_isolated_db() {
     assert_eq!(res.status(), 409);
     let sid: i64 = sqlx::query_scalar::<_, Option<i64>>("SELECT id FROM sessions WHERE ended_at IS NULL LIMIT 1")
         .fetch_one(&pool).await.unwrap().unwrap();
+    // open session offers cancel; (re-fetch below covers ended rows)
+    assert!(html.contains(&format!("/sessions/{sid}/cancel")), "cancel offered for open session");
     // set block
     let res = post_form(&addr, &format!("/sessions/{sid}/block"), &cookie, "block=strength").await;
     assert!(res.status() == 303 || res.status() == 200, "block set: {}", res.status());
@@ -316,6 +318,40 @@ async fn session_lifecycle_on_isolated_db() {
     let n: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions WHERE ended_at IS NULL")
         .fetch_one(&pool).await.unwrap();
     assert_eq!(n, 1, "exactly one open session");
+    // cancel: empty open session cancels outright
+    let sid2: i64 = sqlx::query_scalar::<_, Option<i64>>("SELECT id FROM sessions WHERE ended_at IS NULL LIMIT 1")
+        .fetch_one(&pool).await.unwrap().unwrap();
+    let res = post_form(&addr, &format!("/sessions/{sid2}/cancel"), &cookie, "").await;
+    assert_eq!(res.status(), 303, "cancel empty");
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions WHERE id=$1")
+        .bind(sid2).fetch_one(&pool).await.unwrap();
+    assert_eq!(n, 0, "cancelled session is gone");
+    // unknown -> 404, already-ended -> 409
+    assert_eq!(post_form(&addr, "/sessions/999999/cancel", &cookie, "").await.status(), 404);
+    assert_eq!(post_form(&addr, &format!("/sessions/{sid}/cancel"), &cookie, "").await.status(), 409);
+    // session with recorded data refuses: end it instead
+    let res = post_form(&addr, "/sessions", &cookie, "block=cardio").await;
+    assert_eq!(res.status(), 303);
+    let sid3: i64 = sqlx::query_scalar::<_, Option<i64>>("SELECT id FROM sessions WHERE ended_at IS NULL LIMIT 1")
+        .fetch_one(&pool).await.unwrap().unwrap();
+    let tok = "dashtok-sess1";
+    let hash: String = Sha256::digest(tok.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    sqlx::query("INSERT INTO devices (hw_id, token_hash) VALUES ('TEST-DASH-SESS1',$1)")
+        .bind(&hash).execute(&pool).await.unwrap();
+    let pid: i64 = sqlx::query("INSERT INTO participants (code) VALUES ('D-SESS1') RETURNING id")
+        .fetch_one(&pool).await.map(|r| r.get::<i64, _>("id")).unwrap();
+    let dev: i64 = sqlx::query("SELECT id FROM devices WHERE hw_id='TEST-DASH-SESS1'")
+        .fetch_one(&pool).await.map(|r| r.get::<i64, _>("id")).unwrap();
+    sqlx::query("INSERT INTO device_links (device_id, participant_id) VALUES ($1,$2)")
+        .bind(dev).bind(pid).execute(&pool).await.unwrap();
+    let body = serde_json::json!({"type":"frames","boot_id":8182,"frames":[
+        {"seq":0,"ts":1790000000000i64,"dur":5000,"v":2,"activity":{"hr":130,"zone":"above","reps":0,"intensity":0.0}}]});
+    assert_eq!(c.post(format!("http://{addr}/api/ingest")).bearer_auth(tok)
+        .json(&body).send().await.unwrap().status(), 200);
+    let res = post_form(&addr, &format!("/sessions/{sid3}/cancel"), &cookie, "").await;
+    assert_eq!(res.status(), 409, "cancel with data refused");
+    let res = post_form(&addr, &format!("/sessions/{sid3}/end"), &cookie, "").await;
+    assert_eq!(res.status(), 303, "ending still works after refused cancel");
 }
 
 #[tokio::test]
@@ -326,20 +362,81 @@ async fn admin_manages_participants_devices_staff() {
     staff(&pool, "dash-vol-02", "volunteer").await;
     let c = client();
     let coach = cookie_for(&addr, "dash-admin-01").await;
-    // rerun-safe: drop fixtures from previous runs
-    sqlx::query("DELETE FROM participants WHERE code='D-ADM1'").execute(&pool).await.unwrap();
+    // rerun-safe: drop fixtures from previous runs (children first: FK-guarded)
+    sqlx::query("DELETE FROM records WHERE device_id IN (SELECT id FROM devices WHERE hw_id='TEST-DASH-DEV1')").execute(&pool).await.unwrap();
+    sqlx::query("DELETE FROM device_links WHERE device_id IN (SELECT id FROM devices WHERE hw_id='TEST-DASH-DEV1')").execute(&pool).await.unwrap();
     sqlx::query("DELETE FROM devices WHERE hw_id='TEST-DASH-DEV1'").execute(&pool).await.unwrap();
+    sqlx::query("DELETE FROM participants WHERE code='D-ADM1'").execute(&pool).await.unwrap();
     sqlx::query("DELETE FROM users WHERE username='dash-newcoach-01'").execute(&pool).await.unwrap();
     // participants
     let res = post_form(&addr, "/admin/participants", &coach, "code=D-ADM1&rest_hr=60").await;
     assert!(res.status() == 303 || res.status() == 201, "create participant: {}", res.status());
+    let pid: i64 = sqlx::query("SELECT id FROM participants WHERE code='D-ADM1'")
+        .fetch_one(&pool).await.map(|r| r.get::<i64, _>("id")).unwrap();
     let html = c.get(format!("http://{addr}/admin/participants")).header("cookie", coach.clone())
         .send().await.unwrap().text().await.unwrap();
     assert!(html.contains("D-ADM1"));
+    // update rest/max (plain posts redirect; bad input + unknown 4xx)
+    let res = post_form(&addr, &format!("/admin/participants/{pid}/update"), &coach, "rest_hr=62&max_hr=190").await;
+    assert_eq!(res.status(), 303, "update redirects");
+    let html = c.get(format!("http://{addr}/admin/participants")).header("cookie", coach.clone())
+        .send().await.unwrap().text().await.unwrap();
+    assert!(html.contains(">62<") && html.contains(">190<"), "updated values listed");
+    assert_eq!(post_form(&addr, &format!("/admin/participants/{pid}/update"), &coach, "rest_hr=nope").await.status(), 400);
+    assert_eq!(post_form(&addr, "/admin/participants/999999/update", &coach, "rest_hr=60").await.status(), 404);
+    // htmx update swaps the row (with working controls) + toast trigger
+    let res = c.post(format!("http://{addr}/admin/participants/{pid}/update"))
+        .header("cookie", coach.clone()).header("HX-Request", "true")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body("rest_hr=63&max_hr=191").send().await.unwrap();
+    assert_eq!(res.status(), 200);
+    assert!(res.headers().contains_key("hx-trigger"), "success toast fires");
+    let html = res.text().await.unwrap();
+    assert!(html.contains(">63<") && html.contains(&format!("/admin/participants/{pid}/update")), "row keeps edit controls");
+    // archive -> archived section offers restore -> unarchive restores
+    assert_eq!(post_form(&addr, &format!("/admin/participants/{pid}/archive"), &coach, "").await.status(), 303);
+    let html = c.get(format!("http://{addr}/admin/participants")).header("cookie", coach.clone())
+        .send().await.unwrap().text().await.unwrap();
+    assert!(html.contains("Archived") && html.contains(&format!("/admin/participants/{pid}/unarchive")), "restore offered");
+    let res = post_form(&addr, &format!("/admin/participants/{pid}/unarchive"), &coach, "").await;
+    assert_eq!(res.status(), 303, "unarchive redirects");
+    assert_eq!(post_form(&addr, "/admin/participants/999999/unarchive", &coach, "").await.status(), 404);
     // devices (server shows token once: 200 page, not a redirect)
     let res = post_form(&addr, "/admin/devices", &coach, "hw_id=TEST-DASH-DEV1&token=ptest-dev-1").await;
     assert_eq!(res.status(), 200, "register device");
     assert!(res.text().await.unwrap().contains("ptest-dev-1"), "token shown once");
+    let dev: i64 = sqlx::query("SELECT id FROM devices WHERE hw_id='TEST-DASH-DEV1'")
+        .fetch_one(&pool).await.map(|r| r.get::<i64, _>("id")).unwrap();
+    // link via participants page, unlink via devices page
+    let res = post_form(&addr, &format!("/admin/participants/{pid}/link"), &coach, "hw_id=TEST-DASH-DEV1&device_token=ptest-dev-1").await;
+    assert_eq!(res.status(), 303, "link redirects");
+    let html = c.get(format!("http://{addr}/admin/participants")).header("cookie", coach.clone())
+        .send().await.unwrap().text().await.unwrap();
+    assert!(html.contains("TEST-DASH-DEV1"), "link shown on participant");
+    let res = post_form(&addr, &format!("/admin/devices/{dev}/unlink"), &coach, "").await;
+    assert_eq!(res.status(), 303, "unlink redirects");
+    // retire: device leaves the active list, stops authenticating
+    let res = post_form(&addr, &format!("/admin/devices/{dev}/retire"), &coach, "").await;
+    assert_eq!(res.status(), 303, "retire redirects");
+    let html = c.get(format!("http://{addr}/admin/devices")).header("cookie", coach.clone())
+        .send().await.unwrap().text().await.unwrap();
+    assert!(html.contains("Retired") && html.contains(&format!("/admin/devices/{dev}/restore")), "restore offered");
+    let frames = serde_json::json!({"type":"frames","boot_id":8183,"frames":[
+        {"seq":0,"ts":1790000000000i64,"dur":5000,"v":2,"activity":{"hr":130,"zone":"above","reps":0,"intensity":0.0}}]});
+    assert_eq!(c.post(format!("http://{addr}/api/ingest")).bearer_auth("ptest-dev-1")
+        .json(&frames).send().await.unwrap().status(), 401, "retired band rejected");
+    assert_eq!(post_form(&addr, &format!("/admin/participants/{pid}/link"), &coach, "hw_id=TEST-DASH-DEV1&device_token=ptest-dev-1").await.status(), 404, "retired band unlinkable");
+    assert_eq!(post_form(&addr, &format!("/admin/devices/{dev}/retire"), &coach, "").await.status(), 409, "double retire refused");
+    // restore + rotate: new token works, old token dead
+    let res = post_form(&addr, &format!("/admin/devices/{dev}/restore"), &coach, "").await;
+    assert_eq!(res.status(), 303, "restore redirects");
+    let res = post_form(&addr, &format!("/admin/devices/{dev}/rotate"), &coach, "token=ptest-dev-2").await;
+    assert_eq!(res.status(), 200, "rotated token page");
+    assert!(res.text().await.unwrap().contains("ptest-dev-2"), "new token shown once");
+    assert_eq!(c.post(format!("http://{addr}/api/ingest")).bearer_auth("ptest-dev-1")
+        .json(&frames).send().await.unwrap().status(), 401, "old token dead");
+    assert_eq!(c.post(format!("http://{addr}/api/ingest")).bearer_auth("ptest-dev-2")
+        .json(&frames).send().await.unwrap().status(), 200, "new token works");
     // staff
     let res = post_form(&addr, "/admin/staff", &coach, "username=dash-newcoach-01&password=pw-99&role=instructor").await;
     assert!(res.status() == 303 || res.status() == 201, "create staff: {}", res.status());

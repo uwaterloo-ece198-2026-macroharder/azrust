@@ -51,7 +51,25 @@
                         <td>{{ p.max }}</td>
                         <td>{{ p.device }}</td>
                         <td>
-                            <form
+                            <button
+                                class="btn btn-ghost btn-sm"
+                                type="button"
+                                onclick="document.getElementById('edit-p-{{ p.id }}').classList.toggle('hidden')"
+                            >Edit</button
+                            ><button
+                                class="btn btn-ghost btn-sm"
+                                type="button"
+                                onclick="document.getElementById('link-p-{{ p.id }}').classList.toggle('hidden')"
+                            >Link</button
+                            >{% if p.linked %}<form
+                                method="post"
+                                action="/admin/participants/{{ p.id }}/unlink"
+                                hx-post="/admin/participants/{{ p.id }}/unlink"
+                                hx-target="closest tr"
+                                hx-swap="outerHTML"
+                            >
+                                <button class="btn btn-ghost btn-sm">Unlink</button>
+                            </form>{% endif %}<form
                                 method="post"
                                 action="/admin/participants/{{ p.id }}/archive"
                                 hx-post="/admin/participants/{{ p.id }}/archive"
@@ -60,12 +78,80 @@
                             >
                                 <button class="btn btn-ghost btn-sm">Archive</button>
                             </form>
+                            <form
+                                id="edit-p-{{ p.id }}"
+                                class="hidden"
+                                method="post"
+                                action="/admin/participants/{{ p.id }}/update"
+                                hx-post="/admin/participants/{{ p.id }}/update"
+                                hx-target="closest tr"
+                                hx-swap="outerHTML"
+                            >
+                                <input class="field" name="rest_hr" type="number" placeholder="rest HR" aria-label="Rest HR" /><input
+                                    class="field"
+                                    name="max_hr"
+                                    type="number"
+                                    placeholder="max HR"
+                                    aria-label="Max HR"
+                                /><button class="btn btn-primary btn-sm">Save</button>
+                            </form>
+                            <form
+                                id="link-p-{{ p.id }}"
+                                class="hidden"
+                                method="post"
+                                action="/admin/participants/{{ p.id }}/link"
+                                hx-post="/admin/participants/{{ p.id }}/link"
+                                hx-target="closest tr"
+                                hx-swap="outerHTML"
+                            >
+                                <input class="field" name="hw_id" placeholder="hardware ID" aria-label="Hardware ID" /><input
+                                    class="field"
+                                    name="device_token"
+                                    placeholder="device token"
+                                    aria-label="Device token"
+                                /><button class="btn btn-primary btn-sm">Link</button>
+                            </form>
                         </td>
                     </tr>
                     {% endfor %}
                 </tbody>
             </table>
             </div>
+            {% if !archived.is_empty() %}
+            <h2>Archived</h2>
+            <div class="tbl-wrap">
+            <table class="tbl">
+                <thead>
+                    <tr>
+                        <th>Code</th>
+                        <th>Rest</th>
+                        <th>Max</th>
+                        <th></th>
+                    </tr>
+                </thead>
+                <tbody id="p-archived">
+                    {% for p in archived %}
+                    <tr>
+                        <td>{{ p.code }}</td>
+                        <td>{{ p.rest }}</td>
+                        <td>{{ p.max }}</td>
+                        <td>
+                            <form
+                                method="post"
+                                action="/admin/participants/{{ p.id }}/unarchive"
+                                hx-post="/admin/participants/{{ p.id }}/unarchive"
+                                hx-target="closest tr"
+                                hx-swap="outerHTML"
+                            >
+                                <button class="btn btn-ghost btn-sm">Restore</button>
+                            </form>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+            </div>
+            {% endif %}
             <!-- Feedback toast for create/archive results (see /static/toast.js). -->
             <div id="toast" class="hidden" aria-live="polite" role="status"></div>
         </main>
