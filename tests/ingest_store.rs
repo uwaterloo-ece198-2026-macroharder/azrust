@@ -52,6 +52,8 @@ fn frame(seq: i64, with_location: bool) -> Frame {
             reps: Some(3),
             intensity: Some(0.42),
             rpe: None,
+            resting: None,
+            request: None,
             quality: None,
         }),
         location: with_location.then(|| Location {

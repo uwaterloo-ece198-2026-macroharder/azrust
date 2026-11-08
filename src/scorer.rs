@@ -11,12 +11,17 @@ pub struct Input<'a> {
     pub intensity: Option<f64>,
     pub quality_avg: Option<f64>,
     pub stale_secs: u64,
+    pub request: Option<&'a str>,
+    pub resting: Option<bool>,
 }
 
 pub const STALE_AFTER_SECS: u64 = 15;
 
 /// Build scorer input from a stored activity section (shared by live
-/// updates and the volunteer ranking).
+/// updates and the volunteer ranking). `request`/`resting` ride inside the
+/// same activity object (MacroBand additive fields); when the live entry
+/// holds a latched request newer than the latest activity, callers override
+/// `input.request` after this returns.
 pub fn from_activity(activity: &Option<serde_json::Value>, stale_secs: u64) -> Input<'_> {
     let zone = activity
         .as_ref()
@@ -41,6 +46,14 @@ pub fn from_activity(activity: &Option<serde_json::Value>, stale_secs: u64) -> I
             .collect::<Vec<_>>();
         (!vals.is_empty()).then(|| vals.iter().sum::<f64>() / vals.len() as f64)
     });
+    let request = activity
+        .as_ref()
+        .and_then(|a| a.get("request"))
+        .and_then(|r| r.as_str());
+    let resting = activity
+        .as_ref()
+        .and_then(|a| a.get("resting"))
+        .and_then(|r| r.as_bool());
     Input {
         zone,
         has_hr,
@@ -48,16 +61,27 @@ pub fn from_activity(activity: &Option<serde_json::Value>, stale_secs: u64) -> I
         intensity,
         quality_avg,
         stale_secs,
+        request,
+        resting,
     }
 }
 pub fn score(i: &Input) -> f32 {
     let mut s: f32 = 0.0;
+    match i.request {
+        Some("urgent") => s += 0.9,
+        Some("call") => s += 0.7,
+        _ => {}
+    }
     match i.zone {
         Some("above") => s += 0.5,
         Some("below") => s += 0.25,
         _ => {}
     }
-    let idle = matches!(i.reps, Some(0)) && i.intensity.is_none_or(|v| v < 0.05);
+    // A deliberate rest is not idleness (MacroBand spec: resting flag
+    // distinguishes "I'm resting" from a silent/idle band).
+    let idle = matches!(i.reps, Some(0))
+        && i.intensity.is_none_or(|v| v < 0.05)
+        && i.resting != Some(true);
     if idle {
         s += 0.3;
     }
@@ -76,12 +100,23 @@ pub fn score(i: &Input) -> f32 {
 /// Plain-language flag reasons for the volunteer view (Product §5.4).
 pub fn reasons(i: &Input) -> Vec<&'static str> {
     let mut r = Vec::new();
+    match i.request {
+        Some("urgent") => r.push("urgent help"),
+        Some("call") => r.push("needs help (call)"),
+        _ => {}
+    }
+    if i.resting == Some(true) {
+        r.push("resting");
+    }
     match i.zone {
         Some("above") => r.push("above zone"),
         Some("below") => r.push("below zone"),
         _ => {}
     }
-    if matches!(i.reps, Some(0)) && i.intensity.is_none_or(|v| v < 0.05) {
+    if matches!(i.reps, Some(0))
+        && i.intensity.is_none_or(|v| v < 0.05)
+        && i.resting != Some(true)
+    {
         r.push("idle");
     }
     if !i.has_hr {

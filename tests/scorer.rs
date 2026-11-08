@@ -10,6 +10,8 @@ fn base() -> Input<'static> {
         intensity: Some(0.42),
         quality_avg: Some(0.8),
         stale_secs: 0,
+        request: None,
+        resting: None,
     }
 }
 
@@ -38,6 +40,29 @@ fn idle_adds_to_score() {
     i.reps = Some(0);
     i.intensity = Some(0.01);
     assert_eq!(score(&i), 0.3);
+}
+
+#[test]
+fn resting_is_not_idle() {
+    // A deliberate rest flag (MacroBand long-V) must not read as idleness.
+    let mut i = base();
+    i.reps = Some(0);
+    i.intensity = Some(0.01);
+    i.resting = Some(true);
+    assert_eq!(score(&i), 0.0);
+    assert!(reasons(&i).contains(&"resting"));
+    assert!(!reasons(&i).contains(&"idle"));
+}
+
+#[test]
+fn call_and_urgent_top_attention() {
+    let mut i = base();
+    i.request = Some("call");
+    assert_eq!(score(&i), 0.7);
+    assert!(reasons(&i).contains(&"needs help (call)"));
+    i.request = Some("urgent");
+    assert_eq!(score(&i), 0.9);
+    assert!(reasons(&i).contains(&"urgent help"));
 }
 
 #[test]
@@ -70,6 +95,8 @@ fn score_clamps_at_one() {
         intensity: Some(0.0),
         quality_avg: Some(0.1),
         stale_secs: 60,
+        request: None,
+        resting: None,
     };
     assert_eq!(score(&i), 1.0);
 }
@@ -83,6 +110,8 @@ fn reasons_list_all_active_flags() {
         intensity: Some(0.0),
         quality_avg: Some(0.9),
         stale_secs: 0,
+        request: None,
+        resting: None,
     };
     let r = reasons(&i);
     assert!(r.contains(&"above zone"));

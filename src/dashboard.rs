@@ -14,6 +14,8 @@ pub struct CardData {
     pub quality_avg: Option<f64>,
     pub battery: Option<i64>,
     pub rpe: Option<i64>,
+    pub request: Option<String>,
+    pub resting: Option<bool>,
     pub stale_secs: u64,
     pub exercise: Option<String>,
     pub target_reps: Option<i64>,
@@ -87,6 +89,15 @@ pub async fn card_data(pool: &sqlx::PgPool, e: &LiveEntry) -> CardData {
         quality_avg,
         battery: e.battery,
         rpe: e.rpe,
+        request: e.request.clone().or_else(|| {
+            a.and_then(|v| v.get("request"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        }),
+        resting: e.resting.or_else(|| {
+            a.and_then(|v| v.get("resting"))
+                .and_then(|v| v.as_bool())
+        }),
         stale_secs: std::time::Instant::now()
             .duration_since(e.last_frame_at)
             .as_secs(),
@@ -109,6 +120,8 @@ struct CardTemplate {
     zone_class: &'static str,
     zone_icon: &'static str,
     zone_label: String,
+    request_class: &'static str,
+    request_banner: String,
     detail: String,
     quality_class: &'static str,
     quality_label: String,
@@ -161,10 +174,17 @@ pub fn render_card_oob_with_status(d: &CardData, cmd_status: Option<&str>) -> St
 }
 
 fn render_inner(d: &CardData, cmd_status: Option<&str>, oob: bool) -> String {
+    // The badge tracks zone knowledge, not signal: the band only sends `zone`
+    // after receiving `set_zone`, so crying "signal weak" for a missing zone
+    // sticks the badge on participants whose HR is streaming fine — and no
+    // amount of re-seating clears it. Only a missing HR reading is weak
+    // signal; HR without a zone is reported as such (the band does the same:
+    // value shown, zone slot `--`).
     let (zone_class, zone_icon, zone_label) = match d.zone.as_deref() {
         Some("below") => ("zone-below", "▼", "below zone".to_string()),
         Some("in") => ("zone-in", "●", "in zone".to_string()),
         Some("above") => ("zone-above", "▲", "above zone".to_string()),
+        _ if d.hr.is_some() => ("zone-weak", "○", "no zone".to_string()),
         _ => ("zone-weak", "○", "signal weak".to_string()),
     };
     let hr = d.hr.map(|h| h.to_string()).unwrap_or_else(|| "—".to_string());
@@ -173,12 +193,20 @@ fn render_inner(d: &CardData, cmd_status: Option<&str>, oob: bool) -> String {
     } else {
         ("·", format!("{:.2}", d.attention))
     };
+    let (request_class, request_banner) = match d.request.as_deref() {
+        Some("urgent") => ("request-urgent", "🆘 URGENT — needs help now".to_string()),
+        Some("call") => ("request-call", "📞 CALL — needs help".to_string()),
+        _ => ("", String::new()),
+    };
     let mut parts = Vec::new();
     if let Some(r) = d.reps {
         parts.push(format!("reps {r}"));
     }
     if let Some(i) = d.intensity {
         parts.push(format!("intensity {i:.2}"));
+    }
+    if d.resting == Some(true) {
+        parts.push("😴 resting".to_string());
     }
     let (quality_class, quality_label) = match d.quality_avg {
         Some(q) if q >= quality_good_cutoff() => {
@@ -220,6 +248,8 @@ fn render_inner(d: &CardData, cmd_status: Option<&str>, oob: bool) -> String {
         zone_class,
         zone_icon,
         zone_label,
+        request_class,
+        request_banner,
         detail,
         quality_class,
         quality_label,
@@ -270,12 +300,14 @@ pub async fn ranked_list(pool: &sqlx::PgPool, live: &crate::live::LiveState) -> 
     let mut out = Vec::with_capacity(entries.len());
     for e in &entries {
         let stale_secs = now.duration_since(e.last_frame_at).as_secs();
-        let mut reasons: Vec<String> = crate::scorer::reasons(
-            &crate::scorer::from_activity(&e.activity, stale_secs),
-        )
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+        let mut input = crate::scorer::from_activity(&e.activity, stale_secs);
+        // The latched request outlives its single activity object.
+        input.request = e.request.as_deref().or(input.request);
+        input.resting = e.resting.or(input.resting);
+        let mut reasons: Vec<String> = crate::scorer::reasons(&input)
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         if e.battery.is_some_and(|b| b <= 20) {
             reasons.push("low battery".to_string());
         }
@@ -387,5 +419,54 @@ mod tests {
             html.contains("/static/app.css"),
             "page_shell links the compiled bundle"
         );
+    }
+
+    fn card_with(hr: Option<i64>, zone: Option<&str>) -> CardData {
+        CardData {
+            pid: 7,
+            code: "P-0007".to_string(),
+            attention: 0.0,
+            hr,
+            zone: zone.map(str::to_string),
+            reps: None,
+            intensity: None,
+            quality_avg: None,
+            battery: None,
+            rpe: None,
+            request: None,
+            resting: None,
+            stale_secs: 0,
+            exercise: None,
+            target_reps: None,
+            zone_low: None,
+            zone_high: None,
+        }
+    }
+
+    #[test]
+    fn zone_badge_names_each_zone() {
+        for (zone, label) in [("below", "below zone"), ("in", "in zone"), ("above", "above zone")] {
+            let html = render_card(&card_with(Some(120), Some(zone)));
+            assert!(html.contains(label), "{zone} renders '{label}':\n{html}");
+            assert!(!html.contains("signal weak"), "{zone} is not weak signal");
+        }
+    }
+
+    #[test]
+    fn missing_hr_is_weak_signal() {
+        // No reading at all: the badge really means weak signal.
+        let html = render_card(&card_with(None, None));
+        assert!(html.contains("signal weak"), "no HR cries weak signal:\n{html}");
+    }
+
+    #[test]
+    fn hr_without_zone_is_not_weak_signal() {
+        // The band only sends `zone` after receiving `set_zone`; HR streaming
+        // without a zone must not wear the weak-signal badge, or re-seating
+        // the sensor can never clear it.
+        let html = render_card(&card_with(Some(120), None));
+        assert!(!html.contains("signal weak"), "HR present is not weak:\n{html}");
+        assert!(html.contains("no zone"), "missing zone is named:\n{html}");
+        assert!(html.contains("120 <span>bpm</span>"), "HR value still shown:\n{html}");
     }
 }

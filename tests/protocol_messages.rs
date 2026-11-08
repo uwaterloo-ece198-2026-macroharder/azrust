@@ -43,6 +43,20 @@ fn ack_round_trips() {
 }
 
 #[test]
+fn set_block_command_serializes_exact_shape() {
+    let m = ServerMessage::Command {
+        cmd_id: 54,
+        cmd: Command::SetBlock {
+            block: "strength".to_string(),
+        },
+    };
+    assert_eq!(
+        serde_json::to_string(&m).unwrap(),
+        r#"{"type":"command","cmd_id":54,"cmd":"set_block","block":"strength"}"#
+    );
+}
+
+#[test]
 fn set_zone_command_serializes_exact_shape() {
     let m = ServerMessage::Command {
         cmd_id: 55,

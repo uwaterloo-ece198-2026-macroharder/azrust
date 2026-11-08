@@ -169,6 +169,7 @@ The `token` field is only used if the WebSocket client cannot set an `Authorizat
 **`command`** (WebSocket push, or delivered over BLE via the app — see section 5). New in v0.2. The server sends a command to change what the device measures or to cue the wearer. Each has a `cmd_id` the device echoes in `command_ack`.
 
 ```json
+{ "type": "command", "cmd_id": 54, "cmd": "set_block",    "block": "strength" }
 { "type": "command", "cmd_id": 55, "cmd": "set_zone",     "low_bpm": 96,  "high_bpm": 120 }
 { "type": "command", "cmd_id": 56, "cmd": "set_exercise", "exercise": "goblet_squat", "category": "squat_lunge", "target_reps": 15 }
 { "type": "command", "cmd_id": 57, "cmd": "cue",          "kind": "over_zone" }
@@ -178,6 +179,7 @@ Defined commands:
 
 | `cmd` | Fields | Device behavior |
 | --- | --- | --- |
+| `set_block` | `block` = `warmup` \| `cardio` \| `strength` \| `cooldown` | Store the session phase; show it on the band status screen. Pushed to every linked band when the instructor changes block, and queued for a freshly linked band |
 | `set_zone` | `low_bpm`, `high_bpm` | Store the target HR zone; use it to set the `zone` field and to fire a local over-zone cue |
 | `set_exercise` | `exercise`, `category`, optional `target_reps` | Select the rep-count / quality algorithm for that movement; give a short "new assignment" cue (LED / OLED line) |
 | `cue` | `kind` = `over_zone` | `assignment` | `ease_off` | Fire the corresponding LED / haptic buzz without changing measurement |

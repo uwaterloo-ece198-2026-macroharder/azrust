@@ -190,8 +190,15 @@
     .assign,
     .quality,
     .battery,
-    .stale-note {
+    .stale-note,
+    .request {
         @apply text-sm text-gray-700 mt-1;
+    }
+    .request-call {
+        @apply font-bold text-red-700 bg-red-50 border border-red-200 rounded-md px-2 py-1;
+    }
+    .request-urgent {
+        @apply font-bold text-white bg-red-600 rounded-md px-2 py-1;
     }
     .quality-good {
         @apply text-emerald-600 font-semibold;

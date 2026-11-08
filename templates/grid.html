@@ -28,12 +28,11 @@
                     placeholder="exercise for checked cards"
                     aria-label="Exercise for checked cards"
                     required
-                /><input
+                /><select
                     class="field"
                     name="category"
-                    placeholder="category"
                     aria-label="Category"
-                /><input
+                >{% include "_category_options.html" %}</select><input
                     class="field"
                     name="target_reps"
                     type="number"

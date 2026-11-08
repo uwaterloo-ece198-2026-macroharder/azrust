@@ -150,6 +150,8 @@ pub async fn detail(
         location: None,
         battery: None,
         rpe: None,
+        request: None,
+        resting: None,
         last_frame_at: Instant::now(),
         last_seen: chrono::Utc::now(),
         attention: 0.0,
@@ -342,6 +344,7 @@ struct SummaryRow {
     reps: i64,
     quality: String,
     rpe: String,
+    calls: String,
     assigned: String,
     done: String,
 }
@@ -378,6 +381,15 @@ pub async fn session_detail(
                         p.rpe.count
                     ),
                     (None, _) => "—".to_string(),
+                },
+                calls: if p.urgents > 0 {
+                    format!("🆘 urgent x{}", p.urgents)
+                } else if p.calls > 0 {
+                    format!("📞 call x{}", p.calls)
+                } else if p.resting_windows > 0 {
+                    "😴 rested".to_string()
+                } else {
+                    "—".to_string()
                 },
                 assigned: dashboard::assignment_line(
                     &p.assigned.as_ref().map(|a| a.exercise.clone()),
@@ -564,6 +576,37 @@ pub async fn set_block(
         tracing::warn!(sid, by = %_auth.0.username, "set_block rejected: no_open_session");
         return Ok(form_err(&headers, AppError::NotFound("no open session".to_string())));
     }
+    // Push the phase to every linked band: live sockets get it now, offline
+    // bands (and the BLE-relay path, which has no socket at all) pick it up
+    // from their command queue on next connect/poll.
+    let linked: Vec<i64> = sqlx::query_scalar(
+        "SELECT device_id FROM device_links WHERE unlinked_at IS NULL",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?;
+    let mut sent = 0usize;
+    let mut queued = 0usize;
+    for dev in &linked {
+        match state
+            .registry
+            .dispatch(
+                *dev,
+                crate::protocol::Command::SetBlock {
+                    block: f.block.clone(),
+                },
+            )
+            .1
+        {
+            crate::commands::Dispatch::Sent => sent += 1,
+            crate::commands::Dispatch::Queued => queued += 1,
+        }
+    }
+    let push_note = if linked.is_empty() {
+        "no linked bands".to_string()
+    } else {
+        format!("pushed to {sent}, queued for {queued}")
+    };
     if headers.contains_key("hx-request") {
         let session: Option<(chrono::DateTime<chrono::Utc>,)> =
             sqlx::query_as("SELECT started_at FROM sessions WHERE id = $1")
@@ -583,10 +626,15 @@ pub async fn set_block(
         }
         .render()
         .map_err(|e| AppError::Internal(e.to_string()))?;
-        tracing::info!(sid, block = %f.block, by = %_auth.0.username, "block set");
-        return Ok(Html(html).into_response());
+        tracing::info!(sid, block = %f.block, by = %_auth.0.username, push = %push_note, "block set");
+        let resp = (StatusCode::OK, Html(html)).into_response();
+        return Ok(with_success_toast(
+            resp,
+            &headers,
+            &format!("Block {} · {push_note}", f.block),
+        ));
     }
-    tracing::info!(sid, block = %f.block, by = %_auth.0.username, "block set");
+    tracing::info!(sid, block = %f.block, by = %_auth.0.username, push = %push_note, "block set");
     Ok((StatusCode::SEE_OTHER, [("location", "/")], "").into_response())
 }
 
@@ -972,6 +1020,7 @@ pub async fn admin_link_participant(
     if let Err(e) = super::admin::insert_link(&state.pool, device_id, pid).await {
         return Ok(form_err(&headers, e));
     }
+    super::admin::queue_current_block(&state.pool, &state.registry, device_id).await;
     let txt = |o: Option<i32>| o.map(|v| v.to_string()).unwrap_or_else(|| "—".to_string());
     tracing::info!(by = %_auth.0.username, device_id, pid, "admin linked device (fragment)");
     if !is_htmx(&headers) {

@@ -10,6 +10,7 @@
     </div>
     <div class="hr">{{ hr }} <span>bpm</span></div>
     <div class="zone {{ zone_class }}">{{ zone_icon }} {{ zone_label }}</div>
+    <div class="request {{ request_class }}">{{ request_banner }}</div>
     <div class="detail">{{ detail }}</div>
     <div class="quality {{ quality_class }}">{{ quality_label }}</div>
     <div class="assign">{{ assign }} {{ zone_range }}</div>
@@ -56,12 +57,11 @@
         hx-target="#card-{{ pid }}"
         hx-swap="outerHTML"
     >
-        <input class="field" name="exercise" aria-label="Exercise" placeholder="exercise" required /><input
+        <input class="field" name="exercise" aria-label="Exercise" placeholder="exercise" required /><select
             class="field"
             name="category"
             aria-label="Category"
-            placeholder="category"
-        /><input
+        >{% include "_category_options.html" %}</select><input
             class="field"
             name="target_reps"
             type="number"

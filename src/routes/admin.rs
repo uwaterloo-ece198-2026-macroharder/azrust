@@ -76,6 +76,26 @@ pub(crate) async fn insert_link(
         .map_err(|e| AppError::Internal(e.to_string()))
 }
 
+/// Queue the open session's current phase for a freshly linked band, so a
+/// mid-session band swap learns the block without waiting for the next tap.
+/// No-op when no session is open; never fails the link itself.
+pub(crate) async fn queue_current_block(
+    pool: &sqlx::PgPool,
+    registry: &crate::commands::CmdRegistry,
+    device_id: i64,
+) {
+    let block: Option<String> =
+        sqlx::query_scalar("SELECT block FROM sessions WHERE ended_at IS NULL LIMIT 1")
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten()
+            .flatten();
+    if let Some(block) = block {
+        registry.dispatch(device_id, crate::protocol::Command::SetBlock { block });
+    }
+}
+
 /// Close the active link for one device.
 pub(crate) async fn unlink_by_device(
     pool: &sqlx::PgPool,
@@ -152,6 +172,7 @@ pub async fn links(
         return Err(AppError::NotFound("unknown participant".to_string()));
     }
     let linked_at = insert_link(&state.pool, device_id, b.participant_id).await?;
+    queue_current_block(&state.pool, &state.registry, device_id).await;
     tracing::info!(by = %_auth.0.username, device_id, participant_id = b.participant_id, "admin linked device");
     Ok((
         StatusCode::CREATED,

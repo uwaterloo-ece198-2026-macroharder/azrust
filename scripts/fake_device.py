@@ -24,9 +24,11 @@ Live mode — simulate real continuous devices with random changing data:
     (or for --duration seconds). HR random-walks toward a drifting effort
     target so zone flips below/in/above over time; intensity/reps/quality
     jitter; battery drains slowly; occasional HR dropouts (weak signal),
-    idle windows, form dips, RPE reports and GPS fixes. All frames stay
+    idle windows, form dips, RPE reports, resting flags, rare call/urgent
+    requests and GPS fixes. All frames stay
     inside the protocol validation limits (dur 1000-60000, battery 0-100,
-    hr positive, zone below|in|above, rpe 1-10, quality 0-1, <=20 fixes).
+    hr positive, zone below|in|above, rpe 1-10, request call|urgent,
+    quality 0-1, <=20 fixes).
 
     Ctrl-C stops cleanly. On disconnect the device reconnects with the same
     boot_id/seq stream after a short backoff.
@@ -86,6 +88,7 @@ class DeviceSim:
         self.target = self.hr
         self.retarget_in = 0
         self.battery = rng.randint(78, 100)
+        self.resting = False
         self.q = [0.88, 0.72, 0.80]
         self.lat = BASE_LAT + rng.uniform(-0.002, 0.002)
         self.lon = BASE_LON + rng.uniform(-0.002, 0.002)
@@ -116,6 +119,7 @@ class DeviceSim:
             activity = {"reps": 0, "intensity": 0.0}
             if r.random() < 0.5:
                 activity["zone"] = r.choice(ZONES)
+            activity["resting"] = self.resting
         else:
             # Idle windows (~8%): still, low intensity, zero reps.
             idle = r.random() < 0.08
@@ -144,6 +148,17 @@ class DeviceSim:
             }
             if r.random() < 0.03:
                 activity["rpe"] = max(1, min(10, int(round((hr - 90.0) / 10.0))))
+            # Deliberate-rest flag: toggles rarely, then rides every frame
+            # like the band (MacroBand long-V), so the grid shows rest vs idle.
+            if r.random() < 0.02:
+                self.resting = not self.resting
+            activity["resting"] = self.resting
+            # Help calls: single-frame events the server latches for display.
+            roll = r.random()
+            if roll < 0.005:
+                activity["request"] = "urgent"
+            elif roll < 0.015:
+                activity["request"] = "call"
 
         # Slow battery drain (~1% per ~30 frames), floor at 5%.
         if r.random() < 1.0 / 30.0 and self.battery > 5:

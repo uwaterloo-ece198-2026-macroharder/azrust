@@ -15,6 +15,12 @@ pub struct LiveEntry {
     pub location: Option<serde_json::Value>,
     pub battery: Option<i64>,
     pub rpe: Option<i64>,
+    /// Latched help request (`call`/`urgent`): the band sends it on one
+    /// frame only, but the grid must keep flagging it until the session
+    /// ends. Never cleared by a later frame without the field.
+    pub request: Option<String>,
+    /// Latest deliberate-rest flag (the band sends it on every frame).
+    pub resting: Option<bool>,
     pub last_frame_at: Instant,
     /// Wall-clock twin of `last_frame_at` for API responses.
     pub last_seen: chrono::DateTime<chrono::Utc>,
@@ -46,6 +52,8 @@ impl LiveState {
         location: Option<serde_json::Value>,
         battery: Option<i64>,
         rpe: Option<i64>,
+        request: Option<String>,
+        resting: Option<bool>,
     ) {
         self.update_at(
             participant_id,
@@ -54,6 +62,8 @@ impl LiveState {
             location,
             battery,
             rpe,
+            request,
+            resting,
             Instant::now(),
         );
     }
@@ -66,9 +76,10 @@ impl LiveState {
         location: Option<serde_json::Value>,
         battery: Option<i64>,
         rpe: Option<i64>,
+        request: Option<String>,
+        resting: Option<bool>,
         now: Instant,
     ) {
-        let attention = scorer::score(&scorer::from_activity(&activity, 0));
         let mut map = self.inner.write().expect("live lock poisoned");
         let e = map.entry(participant_id).or_insert_with(|| LiveEntry {
             participant_id,
@@ -77,6 +88,8 @@ impl LiveState {
             location: None,
             battery: None,
             rpe: None,
+            request: None,
+            resting: None,
             last_frame_at: now,
             last_seen: chrono::Utc::now(),
             attention: 0.0,
@@ -96,9 +109,21 @@ impl LiveState {
         if rpe.is_some() {
             e.rpe = rpe;
         }
+        if request.is_some() {
+            e.request = request;
+        }
+        if resting.is_some() {
+            e.resting = resting;
+        }
+        // Score from the merged live view: the latched request outlives the
+        // single activity object that carried it, and the latest resting
+        // flag distinguishes deliberate rest from idle.
+        let mut input = scorer::from_activity(&e.activity, 0);
+        input.request = e.request.as_deref();
+        input.resting = e.resting;
+        e.attention = scorer::score(&input);
         e.last_frame_at = now;
         e.last_seen = chrono::Utc::now();
-        e.attention = attention;
         e.dirty = true;
     }
 
@@ -168,7 +193,7 @@ mod tests {
     #[test]
     fn stale_flip_rebroadcasts_without_new_frames() {
         let live = LiveState::default();
-        live.update(7, "P-0007", None, None, None, None);
+        live.update(7, "P-0007", None, None, None, None, None, None);
         assert_eq!(live.take_dirty(), vec![7]);
         assert!(live.take_dirty().is_empty(), "quiet while fresh");
         // silence: 20s pass, no frames
@@ -190,10 +215,12 @@ mod tests {
             None,
             None,
             None,
+            None,
+            None,
             Instant::now() - Duration::from_secs(20),
         );
         assert_eq!(live.take_dirty(), vec![7]);
-        live.update(7, "P-0007", None, None, None, None);
+        live.update(7, "P-0007", None, None, None, None, None, None);
         assert_eq!(live.take_dirty(), vec![7], "fresh frames re-emit");
         assert!(live.take_dirty().is_empty());
     }
@@ -220,6 +247,8 @@ pub async fn record_packet(
     let mut location = None;
     let mut battery = None;
     let mut rpe = None;
+    let mut request: Option<String> = None;
+    let mut resting: Option<bool> = None;
     for f in &packet.frames {
         if let Some(a) = &f.activity {
             let mut v = serde_json::to_value(a).unwrap_or(serde_json::Value::Null);
@@ -228,6 +257,12 @@ pub async fn record_packet(
             }
             if let Some(r) = a.rpe {
                 rpe = Some(r);
+            }
+            if let Some(req) = a.request.as_deref() {
+                request = Some(req.to_string());
+            }
+            if a.resting.is_some() {
+                resting = a.resting;
             }
             activity = Some(v);
         }
@@ -238,5 +273,14 @@ pub async fn record_packet(
             battery = f.battery;
         }
     }
-    live.update(participant_id, &code, activity, location, battery, rpe);
+    live.update(
+        participant_id,
+        &code,
+        activity,
+        location,
+        battery,
+        rpe,
+        request,
+        resting,
+    );
 }

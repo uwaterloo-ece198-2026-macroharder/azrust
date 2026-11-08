@@ -22,6 +22,8 @@ fn base_frame(seq: i64) -> Frame {
             reps: Some(3),
             intensity: Some(0.42),
             rpe: None,
+            resting: None,
+            request: None,
             quality: Some(Quality {
                 consistency: 0.88,
                 rom: 0.72,
@@ -46,6 +48,30 @@ fn accepts_optional_rpe_and_battery() {
     f.battery = Some(82);
     f.activity.as_mut().unwrap().rpe = Some(5);
     assert!(validate(&packet(vec![f]), NOW_MS).is_ok());
+}
+
+#[test]
+fn accepts_macroband_call_and_resting_fields() {
+    // MacroBand rides `resting` on every frame and `request` on the single
+    // frame carrying a call/urgent press (band_protocol.cpp). The server
+    // must accept both so the dashboard can surface them.
+    let mut f = base_frame(41);
+    let a = f.activity.as_mut().unwrap();
+    a.resting = Some(true);
+    a.request = Some("call".to_string());
+    assert!(validate(&packet(vec![f]), NOW_MS).is_ok());
+    let mut g = base_frame(42);
+    let a = g.activity.as_mut().unwrap();
+    a.resting = Some(false);
+    a.request = Some("urgent".to_string());
+    assert!(validate(&packet(vec![g]), NOW_MS).is_ok());
+}
+
+#[test]
+fn rejects_unknown_request_value() {
+    let mut f = base_frame(41);
+    f.activity.as_mut().unwrap().request = Some("help".to_string());
+    assert!(validate(&packet(vec![f]), NOW_MS).is_err());
 }
 
 #[test]

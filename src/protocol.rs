@@ -15,6 +15,13 @@ pub struct Activity {
     pub intensity: Option<f64>,
     pub rpe: Option<i64>,
     pub quality: Option<Quality>,
+    /// Additive MacroBand fields (band sends `resting` on every frame,
+    /// `request` only on the frame carrying a call/urgent press).
+    /// Old bands omit them; old servers ignore them (Protocol §1).
+    #[serde(default)]
+    pub resting: Option<bool>,
+    #[serde(default)]
+    pub request: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
@@ -82,6 +89,8 @@ pub enum CommandAckStatus {
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(tag = "cmd")]
 pub enum Command {
+    #[serde(rename = "set_block")]
+    SetBlock { block: String },
     #[serde(rename = "set_zone")]
     SetZone { low_bpm: i64, high_bpm: i64 },
     #[serde(rename = "set_exercise")]
@@ -160,6 +169,13 @@ pub fn validate(packet: &FramesPacket, now_ms: i64) -> Result<(), String> {
             if let Some(rpe) = a.rpe {
                 if !(1..=10).contains(&rpe) {
                     return Err(format!("frames[{i}].activity.rpe out of range 1-10"));
+                }
+            }
+            if let Some(req) = a.request.as_deref() {
+                if req != "call" && req != "urgent" {
+                    return Err(format!(
+                        "frames[{i}].activity.request must be call|urgent"
+                    ));
                 }
             }
             if let Some(q) = &a.quality {

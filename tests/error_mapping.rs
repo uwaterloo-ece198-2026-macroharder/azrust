@@ -108,6 +108,8 @@ fn from_protocol_validation_failure_produces_invalid_frame_422() {
                 reps: Some(3),
                 intensity: Some(0.42),
                 rpe: None,
+                resting: None,
+                request: None,
                 quality: Some(Quality {
                     consistency: 0.88,
                     rom: 0.72,

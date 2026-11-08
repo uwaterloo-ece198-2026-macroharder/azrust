@@ -28,6 +28,9 @@ pub struct ParticipantSummary {
     pub avg_quality: QualityAvg,
     pub rpe: RpeInfo,
     pub battery_low: bool,
+    pub calls: usize,
+    pub urgents: usize,
+    pub resting_windows: usize,
     pub assigned: Option<Assigned>,
     pub done_vs_assigned: Option<String>,
 }
@@ -141,6 +144,9 @@ fn summarize(
     // omit, press 7 counts twice while 7,7 counts once.
     let mut prev_rpe: Option<i64> = None;
     let mut battery_low = false;
+    let mut calls = 0usize;
+    let mut urgents = 0usize;
+    let mut resting_windows = 0usize;
     let mut frames = 0usize;
     for r in recs {
         if r.typ != "activity" {
@@ -181,6 +187,14 @@ fn summarize(
         if d.get("battery").and_then(|b| b.as_i64()).is_some_and(|b| b <= 20) {
             battery_low = true;
         }
+        match d.get("request").and_then(|v| v.as_str()) {
+            Some("call") => calls += 1,
+            Some("urgent") => urgents += 1,
+            _ => {}
+        }
+        if d.get("resting").and_then(|v| v.as_bool()) == Some(true) {
+            resting_windows += 1;
+        }
     }
     let done_vs_assigned = assigned.as_ref().and_then(|a| {
         a.target_reps
@@ -204,6 +218,9 @@ fn summarize(
             last: rpe_last,
         },
         battery_low,
+        calls,
+        urgents,
+        resting_windows,
         assigned,
         done_vs_assigned,
     }
@@ -213,6 +230,19 @@ fn summarize(
 pub fn advisories(sum: &SessionSummary) -> Vec<String> {
     let mut out = Vec::new();
     for p in &sum.participants {
+        if p.urgents > 0 {
+            out.push(format!(
+                "{} sent {} urgent help request{}",
+                p.code,
+                p.urgents,
+                if p.urgents == 1 { "" } else { "s" }
+            ));
+        } else if p.calls > 0 {
+            out.push(format!(
+                "{} called for help ({}x)",
+                p.code, p.calls
+            ));
+        }
         let total = p.time_in_zone_s.below + p.time_in_zone_s.in_zone + p.time_in_zone_s.above;
         if total > 0 {
             let pct = p.time_in_zone_s.below * 100 / total;

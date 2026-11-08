@@ -33,12 +33,11 @@
         hx-target="#detail-panel"
         hx-swap="outerHTML"
     >
-        <input class="field" name="exercise" placeholder="exercise" aria-label="Exercise" required /><input
+        <input class="field" name="exercise" placeholder="exercise" aria-label="Exercise" required /><select
             class="field"
             name="category"
-            placeholder="category"
             aria-label="Category"
-        /><input
+        >{% include "_category_options.html" %}</select><input
             class="field"
             name="target_reps"
             type="number"

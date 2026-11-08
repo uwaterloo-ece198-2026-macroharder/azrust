@@ -108,6 +108,9 @@ pub async fn latest(
         "activity": e.activity,
         "battery": e.battery,
         "battery_low": e.battery.is_some_and(|b| b <= 20),
+        "request": d.request,
+        "resting": d.resting,
+        "rpe": d.rpe,
         "attention": d.attention,
         "assignment": match d.exercise {
             Some(ex) => serde_json::json!({"exercise": ex, "target_reps": d.target_reps}),
@@ -160,7 +163,8 @@ pub async fn export(
             w.write_record([
                 "participant_id", "code", "frames", "avg_hr", "below_s", "in_s", "above_s",
                 "total_reps", "avg_consistency", "avg_rom", "avg_smoothness", "rpe_count",
-                "rpe_max", "rpe_last", "battery_low", "assigned_exercise", "assigned_target",
+                "rpe_max", "rpe_last", "battery_low", "calls", "urgents", "resting_windows",
+                "assigned_exercise", "assigned_target",
                 "done_vs_assigned",
             ])
             .map_err(|e| AppError::Internal(e.to_string()))?;
@@ -182,6 +186,9 @@ pub async fn export(
                     p.rpe.max.map(|v| v.to_string()).unwrap_or_default(),
                     p.rpe.last.map(|v| v.to_string()).unwrap_or_default(),
                     p.battery_low.to_string(),
+                    p.calls.to_string(),
+                    p.urgents.to_string(),
+                    p.resting_windows.to_string(),
                     p.assigned.as_ref().map(|a| a.exercise.clone()).unwrap_or_default(),
                     p.assigned
                         .as_ref()

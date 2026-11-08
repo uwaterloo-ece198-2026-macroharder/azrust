@@ -114,6 +114,7 @@ pub async fn link(
         return Err(AppError::BadRequest("no participant profile".to_string()));
     };
     let linked_at = insert_link(&state.pool, device_id, pid).await?;
+    super::admin::queue_current_block(&state.pool, &state.registry, device_id).await;
     tracing::info!(username = %auth.username, device_id, pid, "device linked");
     Ok((
         StatusCode::CREATED,

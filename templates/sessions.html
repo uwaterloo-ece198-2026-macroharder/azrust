@@ -12,7 +12,7 @@
             <h1>Sessions</h1>
             {% if let Some(sid) = open_sid %}
             <div class="advisory" role="status">Session #{{ sid }} is already in progress — <a href="/">open the live grid</a> to end it before starting a new one.</div>
-            {% else %}
+            {% endif %}
             <form method="post" action="/sessions">
                 <!-- Disabled (natively, so no-JS too) while a session is open:
                      the server still 409s as a backstop for races. -->
@@ -27,7 +27,6 @@
                 </button>
                 </fieldset>
             </form>
-            {% endif %}
             <div class="tbl-wrap">
             <table class="tbl">
                 <thead>
