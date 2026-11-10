@@ -10,7 +10,23 @@
     </div>
     <div class="hr">{{ hr }} <span>bpm</span></div>
     <div class="zone {{ zone_class }}">{{ zone_icon }} {{ zone_label }}</div>
-    <div class="request {{ request_class }}">{{ request_banner }}</div>
+    {% if has_request %}
+    <div class="request {{ request_class }}">
+        <span>{{ request_banner }}</span>
+        <form
+            class="ack-form"
+            method="post"
+            action="/participants/{{ pid }}/ack"
+            hx-post="/participants/{{ pid }}/ack"
+            hx-target="#card-{{ pid }}"
+            hx-swap="outerHTML"
+        >
+            <button class="btn btn-ghost btn-sm" aria-label="Mark {{ code }}'s help request as handled">
+                ✓ Handled
+            </button>
+        </form>
+    </div>
+    {% endif %}
     <div class="detail">{{ detail }}</div>
     <div class="metrics">
         {% if show_activity %}

@@ -1,3 +1,4 @@
+pub mod ack;
 pub mod admin;
 pub mod api;
 pub mod assign;
@@ -134,6 +135,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/sessions/{id}/advisory", get(api::advisory))
         .route("/api/sessions/{id}/export", get(api::export))
         .route("/participants/{id}/assign", post(assign::assign))
+        .route("/participants/{id}/ack", post(ack::ack))
         .route("/participants/{id}/zone", post(assign::zone))
         .route("/sessions/{id}/assignments/bulk", post(assign::bulk))
         .route("/volunteer", get(volunteer::list))

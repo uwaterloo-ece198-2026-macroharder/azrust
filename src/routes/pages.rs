@@ -1,11 +1,10 @@
-use std::time::Instant;
-
 use askama::Template;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use serde::Deserialize;
 
+use super::assign::participant_code;
 use super::extract::{EnvelopeForm, FragmentForm};
 use super::htmx::{form_err, is_htmx, with_success_toast};
 use crate::auth::guard::{InstructorAuth, InstructorPageAuth};
@@ -146,7 +145,7 @@ pub async fn detail(
     let entry = state
         .live
         .get(pid)
-        .unwrap_or_else(|| placeholder_entry(pid, &code));
+        .unwrap_or_else(|| LiveEntry::placeholder(pid, &code));
     let d = dashboard::card_data(&state.pool, &entry).await;
     let opt = |o: Option<i64>| o.map(|v| v.to_string()).unwrap_or_else(|| "—".to_string());
     Ok(Html(
@@ -168,26 +167,6 @@ pub async fn detail(
     ))
 }
 
-/// Live entry for a participant with no frames yet: the pages render "no data"
-/// rather than a 404. Shared by the detail page and its metrics panel.
-fn placeholder_entry(pid: i64, code: &str) -> LiveEntry {
-    LiveEntry {
-        participant_id: pid,
-        code: code.to_string(),
-        activity: None,
-        location: None,
-        battery: None,
-        rpe: None,
-        request: None,
-        resting: None,
-        last_frame_at: Instant::now(),
-        last_seen: chrono::Utc::now(),
-        attention: 0.0,
-        dirty: false,
-        stale_emitted: false,
-    }
-}
-
 /// One row of the detail page's metrics table. Built in Rust so the template
 /// stays a loop: the interesting part is which numbers exist and what they
 /// mean, not markup.
@@ -200,6 +179,9 @@ struct MetricRow {
 #[template(path = "metrics.html")]
 struct MetricsTemplate {
     pid: i64,
+    has_request: bool,
+    request_class: &'static str,
+    request_banner: String,
     attention_class: &'static str,
     attention_line: String,
     rows: Vec<MetricRow>,
@@ -240,19 +222,21 @@ pub async fn metrics(
     _auth: InstructorAuth,
     Path(pid): Path<i64>,
 ) -> Result<Html<String>, AppError> {
-    let code: Option<String> = sqlx::query_scalar("SELECT code FROM participants WHERE id = $1")
-        .bind(pid)
-        .fetch_optional(&state.pool)
-        .await
-        .map_err(|e| AppError::Internal(e.to_string()))?;
-    let Some(code) = code else {
-        return Err(AppError::NotFound("unknown participant".to_string()));
-    };
+    let code = participant_code(&state.pool, pid).await?;
+    Ok(Html(metrics_html(&state, pid, &code).await?))
+}
 
+/// The panel itself, so the acknowledge handler can return it after clearing a
+/// request (the detail page shows the call but has no card to swap).
+pub(crate) async fn metrics_html(
+    state: &AppState,
+    pid: i64,
+    code: &str,
+) -> Result<String, AppError> {
     let entry = state
         .live
         .get(pid)
-        .unwrap_or_else(|| placeholder_entry(pid, &code));
+        .unwrap_or_else(|| LiveEntry::placeholder(pid, code));
     let d = dashboard::card_data(&state.pool, &entry).await;
     let stale_secs = std::time::Instant::now()
         .duration_since(entry.last_frame_at)
@@ -270,6 +254,10 @@ pub async fn metrics(
     } else {
         "attention-low"
     };
+    // The detail page shows the latched call too: an instructor who opened the
+    // page to look closer should not have to go back to the grid to resolve it.
+    let (request_class, request_banner) = dashboard::request_banner(d.request.as_deref());
+
     let attention_line = if reasons.is_empty() {
         format!("{attention:.2} · nothing flagged")
     } else {
@@ -371,16 +359,17 @@ pub async fn metrics(
         },
     });
 
-    Ok(Html(
-        MetricsTemplate {
-            pid,
-            attention_class,
-            attention_line,
-            rows,
-        }
-        .render()
-        .map_err(|e| AppError::Internal(e.to_string()))?,
-    ))
+    MetricsTemplate {
+        pid,
+        has_request: d.request.is_some(),
+        request_class,
+        request_banner,
+        attention_class,
+        attention_line,
+        rows,
+    }
+    .render()
+    .map_err(|e| AppError::Internal(e.to_string()))
 }
 
 #[derive(Template)]

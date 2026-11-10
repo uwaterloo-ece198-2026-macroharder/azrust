@@ -15,9 +15,10 @@ pub struct LiveEntry {
     pub location: Option<serde_json::Value>,
     pub battery: Option<i64>,
     pub rpe: Option<i64>,
-    /// Latched help request (`call`/`urgent`): the band sends it on one
-    /// frame only, but the grid must keep flagging it until the session
-    /// ends. Never cleared by a later frame without the field.
+    /// Latched help request (`call`/`urgent`): the band sends it on one frame
+    /// only, and a later frame without the field must not clear it — a request
+    /// that vanished before anyone read it would be worse than none. It clears
+    /// when an instructor acknowledges it (`ack_request`), never on its own.
     pub request: Option<String>,
     /// Latest deliberate-rest flag (the band sends it on every frame).
     pub resting: Option<bool>,
@@ -36,6 +37,42 @@ impl LiveEntry {
     pub fn is_stale(&self, now: Instant) -> bool {
         now.duration_since(self.last_frame_at).as_secs() >= STALE_AFTER_SECS
     }
+
+    /// An entry for a participant that has not reported this boot. Pages render
+    /// "no data" from this rather than a 404, so one shared constructor keeps
+    /// every one of them consistent — the literal used to be copied into four
+    /// call sites.
+    pub fn placeholder(participant_id: i64, code: &str) -> LiveEntry {
+        LiveEntry {
+            participant_id,
+            code: code.to_string(),
+            activity: None,
+            location: None,
+            battery: None,
+            rpe: None,
+            request: None,
+            resting: None,
+            last_frame_at: Instant::now(),
+            last_seen: chrono::Utc::now(),
+            attention: 0.0,
+            dirty: false,
+            stale_emitted: false,
+        }
+    }
+}
+
+/// Recompute attention from an entry's merged view.
+///
+/// One function for every caller — a new frame, an acknowledged request, a
+/// stale flip — because three copies of this logic is how a card ends up
+/// scoring differently from the list it sits in.
+fn score_entry(e: &mut LiveEntry, stale_secs: u64) {
+    let mut input = scorer::from_activity(&e.activity, stale_secs);
+    // The latched request outlives the frame that carried it.
+    input.request = e.request.as_deref();
+    // The latest resting flag separates a deliberate rest from idleness.
+    input.resting = e.resting;
+    e.attention = scorer::score(&input);
 }
 
 #[derive(Clone, Default)]
@@ -118,13 +155,35 @@ impl LiveState {
         // Score from the merged live view: the latched request outlives the
         // single activity object that carried it, and the latest resting
         // flag distinguishes deliberate rest from idle.
-        let mut input = scorer::from_activity(&e.activity, 0);
-        input.request = e.request.as_deref();
-        input.resting = e.resting;
-        e.attention = scorer::score(&input);
+        score_entry(e, 0);
         e.last_frame_at = now;
         e.last_seen = chrono::Utc::now();
         e.dirty = true;
+    }
+
+    /// Clear a latched help request once a human has dealt with it. Returns
+    /// whether there was one to clear; the caller re-renders the card and the
+    /// broadcast tick re-emits it, so every open grid drops the banner and the
+    /// volunteer ranking moves.
+    pub fn ack_request(&self, participant_id: i64) -> bool {
+        let mut map = self.inner.write().expect("live lock poisoned");
+        let Some(e) = map.get_mut(&participant_id) else {
+            return false;
+        };
+        if e.request.is_none() {
+            return false;
+        }
+        e.request = None;
+        // The latest activity object still carries the field the band sent on
+        // that one frame, and the card falls back to it when the latch is
+        // empty — so the banner would come straight back. Strip it from the
+        // live copy only: the stored record keeps what the band actually sent.
+        if let Some(map) = e.activity.as_mut().and_then(|a| a.as_object_mut()) {
+            map.remove("request");
+        }
+        score_entry(e, 0);
+        e.dirty = true;
+        true
     }
 
     pub fn get(&self, participant_id: i64) -> Option<LiveEntry> {
@@ -158,6 +217,12 @@ impl LiveState {
                 ids.push(*id);
             } else if stale != e.stale_emitted {
                 e.stale_emitted = stale;
+                // A band that stopped reporting is exactly the case the stale
+                // weight exists for, and nothing else re-scores it: without
+                // this a dead band keeps its last attention value and sits at
+                // the bottom of the volunteer list, which is the opposite of
+                // what it should do.
+                score_entry(e, if stale { STALE_AFTER_SECS } else { 0 });
                 ids.push(*id);
             }
         }
@@ -203,6 +268,41 @@ mod tests {
             live.take_dirty().is_empty(),
             "announced once, then quiet again"
         );
+        // and the flip is scored, not just broadcast: a dead band has to climb
+        // the volunteer list, not keep its last value
+        let e = live.get(7).expect("entry");
+        assert!(
+            e.attention >= 0.4,
+            "stale adds its weight, got {}",
+            e.attention
+        );
+    }
+
+    #[test]
+    fn acking_a_call_clears_it_and_drops_the_score() {
+        let live = LiveState::default();
+        live.update_at(
+            7,
+            "P-0007",
+            Some(serde_json::json!({"hr": 120, "zone": "in"})),
+            None,
+            None,
+            None,
+            Some("call".to_string()),
+            None,
+            Instant::now(),
+        );
+        assert!(live.get(7).unwrap().attention >= 0.7, "call tops the score");
+        assert!(live.ack_request(7), "the call was latched");
+        let e = live.get(7).unwrap();
+        assert!(e.request.is_none(), "banner is gone");
+        assert!(
+            e.attention < 0.05,
+            "back to a quiet card, got {}",
+            e.attention
+        );
+        assert!(!live.ack_request(7), "acking twice is a no-op");
+        assert!(!live.ack_request(999), "unknown participant is a no-op");
     }
 
     #[test]

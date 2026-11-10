@@ -373,6 +373,153 @@ async fn metrics_panel_reports_live_and_session_numbers() {
 }
 
 #[tokio::test]
+async fn instructor_can_acknowledge_a_help_request() {
+    let pool = pool().await;
+    let addr = serve(pool.clone()).await;
+    staff(&pool, "dash-ack-coach", "instructor").await;
+    staff(&pool, "dash-ack-vol", "volunteer").await;
+
+    let hw = "TEST-DASH-ACK1";
+    let tok = "dashtok-ack1";
+    let hash: String = Sha256::digest(tok.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    sqlx::query("INSERT INTO devices (hw_id, token_hash) VALUES ($1,$2) ON CONFLICT (hw_id) DO UPDATE SET token_hash=$2")
+        .bind(hw).bind(&hash).execute(&pool).await.unwrap();
+    let pid: i64 = sqlx::query(
+        "INSERT INTO participants (code) VALUES ('D-ACK1')
+         ON CONFLICT (code) DO UPDATE SET code='D-ACK1' RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .map(|r| r.get::<i64, _>("id"))
+    .unwrap();
+    let dev: i64 = sqlx::query("SELECT id FROM devices WHERE hw_id=$1")
+        .bind(hw)
+        .fetch_one(&pool)
+        .await
+        .map(|r| r.get::<i64, _>("id"))
+        .unwrap();
+    sqlx::query("DELETE FROM device_links WHERE device_id=$1 OR participant_id=$2")
+        .bind(dev)
+        .bind(pid)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO device_links (device_id, participant_id) VALUES ($1,$2)")
+        .bind(dev)
+        .bind(pid)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let c = client();
+    let frame = serde_json::json!({"type":"frames","boot_id":7777,"frames":[
+        {"seq":0,"ts":1790000000000i64,"dur":5000,"v":2,"activity":{
+            "hr":118,"zone":"in","request":"call"}}]});
+    assert_eq!(
+        c.post(format!("http://{addr}/api/ingest"))
+            .bearer_auth(tok)
+            .json(&frame)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+
+    let coach = cookie_for(&addr, "dash-ack-coach").await;
+    let vol = cookie_for(&addr, "dash-ack-vol").await;
+
+    // The band sent `call` on one frame; the server latches it (protocol §2.2).
+    let latest: serde_json::Value = c
+        .get(format!("http://{addr}/api/participants/{pid}/latest"))
+        .header("cookie", coach.clone())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(latest["request"], "call", "latched: {latest}");
+    let before = latest["attention"].as_f64().unwrap();
+    // 0.7 as f32 is 0.6999999..., so compare with a tolerance, not equality.
+    assert!(before > 0.69, "a call scores 0.7, got {before}");
+
+    // Volunteers cannot resolve: that is the instructor's call to make.
+    assert_eq!(
+        c.post(format!("http://{addr}/participants/{pid}/ack"))
+            .header("cookie", vol)
+            .header("hx-request", "true")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+
+    // The detail page shows the same request, and can resolve it there too.
+    let panel = c
+        .get(format!("http://{addr}/participants/{pid}/metrics"))
+        .header("cookie", coach.clone())
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(panel.contains("CALL"), "panel shows the call:\n{panel}");
+    assert!(
+        panel.contains("hx-target=\"#metrics\""),
+        "and offers the action:\n{panel}"
+    );
+
+    // Instructor acknowledges from the detail page: the panel comes back clean.
+    let res = c
+        .post(format!("http://{addr}/participants/{pid}/ack"))
+        .header("cookie", coach.clone())
+        .header("hx-request", "true")
+        .header("hx-target", "#metrics")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let body = res.text().await.unwrap();
+    assert!(body.contains("Session metrics"), "panel returned:\n{body}");
+    assert!(!body.contains("CALL"), "banner gone:\n{body}");
+
+    // Latched flag cleared and the participant fell back down the ranking.
+    let latest: serde_json::Value = c
+        .get(format!("http://{addr}/api/participants/{pid}/latest"))
+        .header("cookie", coach.clone())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(latest["request"].is_null(), "cleared: {latest}");
+    assert!(
+        latest["attention"].as_f64().unwrap() < 0.05,
+        "attention dropped: {latest}"
+    );
+
+    // Idempotent: a second click is harmless and says so.
+    let again = c
+        .post(format!("http://{addr}/participants/{pid}/ack"))
+        .header("cookie", coach)
+        .header("hx-request", "true")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(again.contains("nothing to handle"), "idempotent:\n{again}");
+}
+
+#[tokio::test]
 async fn session_lifecycle_on_isolated_db() {
     let (addr, pool) = isolated().await;
     staff(&pool, "sess-coach-01", "instructor").await;

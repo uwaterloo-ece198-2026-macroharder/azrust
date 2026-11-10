@@ -200,6 +200,11 @@
     .request-urgent {
         @apply font-bold text-white bg-red-600 rounded-md px-2 py-1;
     }
+    /* The acknowledge action sits inside the banner, so it inherits the alarm
+       colours and reads as part of the alert rather than a card action. */
+    .ack-form {
+        margin: 0.5rem 0 0;
+    }
     /* Activity + quality meters. The number is always rendered as text next to
        the bar, so the bar is decoration and can stay aria-hidden: an
        instructor at arm's length reads the words, a glance reads the fill. */

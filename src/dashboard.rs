@@ -123,6 +123,9 @@ struct CardTemplate {
     zone_label: String,
     request_class: &'static str,
     request_banner: String,
+    /// A latched call/urgent is the only state that renders the "handled"
+    /// action: there is nothing to acknowledge otherwise.
+    has_request: bool,
     detail: String,
     show_activity: bool,
     activity_class: &'static str,
@@ -147,6 +150,16 @@ struct CardTemplate {
 /// Single source of truth: [`crate::scorer::QUALITY_CHECK_BELOW`].
 fn quality_good_cutoff() -> f64 {
     crate::scorer::QUALITY_CHECK_BELOW
+}
+
+/// Banner copy for a latched help request, shared by the grid card and the
+/// detail panel so the two cannot describe the same request differently.
+pub fn request_banner(request: Option<&str>) -> (&'static str, String) {
+    match request {
+        Some("urgent") => ("request-urgent", "🆘 URGENT — needs help now".to_string()),
+        Some("call") => ("request-call", "📞 CALL — needs help".to_string()),
+        _ => ("", String::new()),
+    }
 }
 
 /// One-line assignment display shared by cards and the volunteer view.
@@ -201,11 +214,7 @@ fn render_inner(d: &CardData, cmd_status: Option<&str>, oob: bool) -> String {
     } else {
         ("·", format!("{:.2}", d.attention))
     };
-    let (request_class, request_banner) = match d.request.as_deref() {
-        Some("urgent") => ("request-urgent", "🆘 URGENT — needs help now".to_string()),
-        Some("call") => ("request-call", "📞 CALL — needs help".to_string()),
-        _ => ("", String::new()),
-    };
+    let (request_class, request_banner) = request_banner(d.request.as_deref());
     let mut parts = Vec::new();
     if let Some(r) = d.reps {
         parts.push(format!("reps {r}"));
@@ -288,6 +297,7 @@ fn render_inner(d: &CardData, cmd_status: Option<&str>, oob: bool) -> String {
         zone_label,
         request_class,
         request_banner,
+        has_request: d.request.is_some(),
         detail,
         show_activity,
         activity_class,

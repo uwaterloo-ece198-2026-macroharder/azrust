@@ -1,5 +1,3 @@
-use std::time::Instant;
-
 use askama::Template;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -55,7 +53,7 @@ async fn open_session(pool: &sqlx::PgPool) -> Result<i64, AppError> {
         .ok_or_else(|| AppError::Conflict("no open session".to_string()))
 }
 
-async fn participant_code(pool: &sqlx::PgPool, pid: i64) -> Result<String, AppError> {
+pub(crate) async fn participant_code(pool: &sqlx::PgPool, pid: i64) -> Result<String, AppError> {
     sqlx::query_scalar::<_, String>("SELECT code FROM participants WHERE id = $1")
         .bind(pid)
     .fetch_optional(pool)
@@ -108,21 +106,10 @@ async fn response_target(
     status: String,
 ) -> String {
     if hx_target(headers).as_deref() == Some("detail-panel") {
-        let entry = state.live.get(pid).unwrap_or_else(|| LiveEntry {
-            participant_id: pid,
-            code: code.to_string(),
-            activity: None,
-            location: None,
-            battery: None,
-            rpe: None,
-            request: None,
-            resting: None,
-            last_frame_at: Instant::now(),
-            last_seen: chrono::Utc::now(),
-            attention: 0.0,
-            dirty: false,
-            stale_emitted: false,
-        });
+        let entry = state
+            .live
+            .get(pid)
+            .unwrap_or_else(|| LiveEntry::placeholder(pid, code));
         let d = dashboard::card_data(&state.pool, &entry).await;
         return DetailPanelTemplate {
             pid,
@@ -142,21 +129,7 @@ async fn response_target(
             dashboard::render_card_with_status(&d, Some(&status))
         }
         None => {
-            let entry = LiveEntry {
-                participant_id: pid,
-                code: code.to_string(),
-                activity: None,
-                location: None,
-                battery: None,
-                rpe: None,
-                request: None,
-                resting: None,
-                last_frame_at: Instant::now(),
-                last_seen: chrono::Utc::now(),
-                attention: 0.0,
-                dirty: false,
-                stale_emitted: false,
-            };
+            let entry = LiveEntry::placeholder(pid, code);
             let d = dashboard::card_data(&state.pool, &entry).await;
             dashboard::render_card_with_status(&d, Some(&status))
         }
@@ -393,21 +366,7 @@ pub async fn bulk(
                 }
                 None => {
                     let code = participant_code(&state.pool, *pid).await.unwrap_or_default();
-                    let entry = LiveEntry {
-                        participant_id: *pid,
-                        code,
-                        activity: None,
-                        location: None,
-                        battery: None,
-                        rpe: None,
-                        request: None,
-                        resting: None,
-                        last_frame_at: Instant::now(),
-                        last_seen: chrono::Utc::now(),
-                        attention: 0.0,
-                        dirty: false,
-                        stale_emitted: false,
-                    };
+                    let entry = LiveEntry::placeholder(*pid, &code);
                     let d = dashboard::card_data(&state.pool, &entry).await;
                     out.push_str(&dashboard::render_card_with_status(
                         &d,

@@ -54,6 +54,10 @@ Example (resting participant calling for help):
   without the field does not clear it), scores `urgent` +0.9 / `call` +0.7,
   shows a banner on the dashboard card (`📞 CALL` / `🆘 URGENT`), ranks it
   first on the volunteer view, and counts it in the session summary/advisory.
+  **Only an instructor can clear it** — `POST /participants/{id}/ack` drops the
+  latch, re-scores, and re-renders the card. Volunteers cannot: their view is
+  read-only. The stored record keeps the original request frame, so the
+  acknowledgement is not a rewrite of history, only of the live view.
 - `resting` is state: the latest value wins. It suppresses the idle attention
   penalty and renders as a `😴 resting` note; it never clears a latched call.
 

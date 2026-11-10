@@ -6,6 +6,21 @@
     hx-swap="outerHTML"
 >
     <h2 class="mt-0">Session metrics</h2>
+    {% if has_request %}
+    <div class="request {{ request_class }}">
+        <span>{{ request_banner }}</span>
+        <form
+            class="ack-form"
+            method="post"
+            action="/participants/{{ pid }}/ack"
+            hx-post="/participants/{{ pid }}/ack"
+            hx-target="#metrics"
+            hx-swap="outerHTML"
+        >
+            <button class="btn btn-ghost btn-sm">✓ Handled</button>
+        </form>
+    </div>
+    {% endif %}
     <p class="attention {{ attention_class }}">{{ attention_line }}</p>
     <dl class="kv">
         {% for row in rows %}
