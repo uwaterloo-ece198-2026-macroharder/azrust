@@ -22,6 +22,12 @@ pub struct Activity {
     pub resting: Option<bool>,
     #[serde(default)]
     pub request: Option<String>,
+    /// Algorithm version for `intensity`/`quality` (MacroBand
+    /// `docs/ACTIVITY_SCORING.md` §1), e.g. `"q1"`. Additive: old bands omit
+    /// it, old servers ignore it, and stored history stays interpretable when
+    /// the metric definitions change. Never reused for different math.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alg: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
@@ -189,6 +195,20 @@ pub fn validate(packet: &FramesPacket, now_ms: i64) -> Result<(), String> {
                             "frames[{i}].activity.quality.{name} out of range 0-1"
                         ));
                     }
+                }
+            }
+            // Algorithm tags are opaque to this server, but a bounded, boring
+            // charset keeps logs and exports clean. Unknown *values* are fine
+            // (newer band, same server); only malformed ones are rejected.
+            if let Some(alg) = a.alg.as_deref() {
+                let ok = (1..=16).contains(&alg.len())
+                    && alg.bytes().all(|c| {
+                        c.is_ascii_lowercase() || c.is_ascii_digit() || b"._-".contains(&c)
+                    });
+                if !ok {
+                    return Err(format!(
+                        "frames[{i}].activity.alg must be 1-16 chars of [a-z0-9._-]"
+                    ));
                 }
             }
         }

@@ -80,11 +80,12 @@ The device does not send participant or session identifiers. The server resolves
 | --- | --- | --- |
 | `hr` | integer | **Heart rate in bpm (primary signal).** Omit if the sensor has no valid reading this window |
 | `zone` | string | `below`, `in`, or `above` the participant's target HR zone. Set by the band when it knows its zone (see the `set_zone` command, 3.2); otherwise omitted and the server derives it |
-| `reps` | integer | Repetitions counted in the window, for the currently assigned exercise |
-| `intensity` | number | Motion intensity for the window (definition and units **TBD**, for example ENMO) |
+| `reps` | integer | Repetitions completed in the window for the currently assigned exercise. Omitted when no exercise is assigned or the band is not worn |
+| `intensity` | number | Motion intensity for the window, 0.0–1.0 (ENMO, calibrated — see `MacroBand/docs/ACTIVITY_SCORING.md`) |
 | `quality` | object | Movement quality for the assigned exercise (see below). Present mainly during strength blocks |
+| `alg` | string | Definition tag for `intensity`/`quality`, e.g. `q1` (additive; see **Data Protocol v3 Delta**) |
 
-`quality` object (all values 0.0–1.0, higher is better; each **TBD** for exact definition):
+`quality` object (all values 0.0–1.0, higher is better; definitions in `MacroBand/docs/ACTIVITY_SCORING.md` §6):
 
 | Field | Type | Meaning |
 | --- | --- | --- |

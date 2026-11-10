@@ -24,6 +24,7 @@ fn base_frame(seq: i64) -> Frame {
             rpe: None,
             resting: None,
             request: None,
+            alg: Some("q1".to_string()),
             quality: Some(Quality {
                 consistency: 0.88,
                 rom: 0.72,
@@ -72,6 +73,36 @@ fn rejects_unknown_request_value() {
     let mut f = base_frame(41);
     f.activity.as_mut().unwrap().request = Some("help".to_string());
     assert!(validate(&packet(vec![f]), NOW_MS).is_err());
+}
+
+#[test]
+fn accepts_old_band_without_algorithm_tag() {
+    // `alg` is additive (MacroBand ACTIVITY_SCORING §1); bands that predate it
+    // must keep validating and the field must round-trip as absent.
+    let mut f = base_frame(41);
+    f.activity.as_mut().unwrap().alg = None;
+    assert!(validate(&packet(vec![f]), NOW_MS).is_ok());
+}
+
+#[test]
+fn accepts_unknown_algorithm_tag() {
+    // A newer band may send a version this server has never seen. The tag is
+    // opaque: only its shape is checked, never its value.
+    let mut f = base_frame(41);
+    f.activity.as_mut().unwrap().alg = Some("q2-experimental".to_string());
+    assert!(validate(&packet(vec![f]), NOW_MS).is_ok());
+}
+
+#[test]
+fn rejects_malformed_algorithm_tag() {
+    for bad in ["", "Q1", "q1 ", "has space", "12345678901234567"] {
+        let mut f = base_frame(41);
+        f.activity.as_mut().unwrap().alg = Some(bad.to_string());
+        assert!(
+            validate(&packet(vec![f]), NOW_MS).is_err(),
+            "alg {bad:?} should be rejected"
+        );
+    }
 }
 
 #[test]
