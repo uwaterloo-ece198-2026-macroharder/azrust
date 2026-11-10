@@ -96,6 +96,7 @@ pub fn router(state: AppState) -> Router {
         .route("/login", get(pages::login_page))
         .route("/", get(pages::grid))
         .route("/participants/{id}", get(pages::detail))
+        .route("/participants/{id}/metrics", get(pages::metrics))
         .route("/participants/{id}/location", get(pages::location))
         .route("/sessions", get(pages::sessions).post(pages::start_session))
         .route("/sessions/{id}", get(pages::session_detail))

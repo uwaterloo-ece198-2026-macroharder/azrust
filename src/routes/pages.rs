@@ -143,21 +143,10 @@ pub async fn detail(
     let Some((code, rest_hr, max_hr)) = row else {
         return Err(AppError::NotFound("unknown participant".to_string()));
     };
-    let entry = state.live.get(pid).unwrap_or_else(|| LiveEntry {
-        participant_id: pid,
-        code: code.clone(),
-        activity: None,
-        location: None,
-        battery: None,
-        rpe: None,
-        request: None,
-        resting: None,
-        last_frame_at: Instant::now(),
-        last_seen: chrono::Utc::now(),
-        attention: 0.0,
-        dirty: false,
-        stale_emitted: false,
-    });
+    let entry = state
+        .live
+        .get(pid)
+        .unwrap_or_else(|| placeholder_entry(pid, &code));
     let d = dashboard::card_data(&state.pool, &entry).await;
     let opt = |o: Option<i64>| o.map(|v| v.to_string()).unwrap_or_else(|| "—".to_string());
     Ok(Html(
@@ -173,6 +162,221 @@ pub async fn detail(
             },
             quality_cutoff: crate::scorer::QUALITY_CHECK_BELOW,
             cmd_status: String::new(),
+        }
+        .render()
+        .map_err(|e| AppError::Internal(e.to_string()))?,
+    ))
+}
+
+/// Live entry for a participant with no frames yet: the pages render "no data"
+/// rather than a 404. Shared by the detail page and its metrics panel.
+fn placeholder_entry(pid: i64, code: &str) -> LiveEntry {
+    LiveEntry {
+        participant_id: pid,
+        code: code.to_string(),
+        activity: None,
+        location: None,
+        battery: None,
+        rpe: None,
+        request: None,
+        resting: None,
+        last_frame_at: Instant::now(),
+        last_seen: chrono::Utc::now(),
+        attention: 0.0,
+        dirty: false,
+        stale_emitted: false,
+    }
+}
+
+/// One row of the detail page's metrics table. Built in Rust so the template
+/// stays a loop: the interesting part is which numbers exist and what they
+/// mean, not markup.
+struct MetricRow {
+    label: &'static str,
+    value: String,
+}
+
+#[derive(Template)]
+#[template(path = "metrics.html")]
+struct MetricsTemplate {
+    pid: i64,
+    attention_class: &'static str,
+    attention_line: String,
+    rows: Vec<MetricRow>,
+}
+
+fn dur_s(secs: i64) -> String {
+    if secs <= 0 {
+        return "0s".to_string();
+    }
+    let (m, s) = (secs / 60, secs % 60);
+    if m > 0 {
+        format!("{m}m {s:02}s")
+    } else {
+        format!("{s}s")
+    }
+}
+
+fn dec(o: Option<f64>) -> String {
+    o.map(|v| format!("{v:.2}"))
+        .unwrap_or_else(|| "—".to_string())
+}
+
+fn rpe_line(r: &crate::summary::RpeInfo) -> String {
+    match (r.max, r.last) {
+        (Some(max), last) => {
+            let last = last.map(|l| format!(" · last {l}")).unwrap_or_default();
+            format!("max {max}{last} · n={}", r.count)
+        }
+        (None, _) => "—".to_string(),
+    }
+}
+
+/// Live metrics panel for the detail page. Server-rendered and polled by htmx
+/// so the page keeps working without JavaScript, and so every number comes from
+/// the same aggregates the card and the review table use.
+pub async fn metrics(
+    State(state): State<AppState>,
+    _auth: InstructorAuth,
+    Path(pid): Path<i64>,
+) -> Result<Html<String>, AppError> {
+    let code: Option<String> = sqlx::query_scalar("SELECT code FROM participants WHERE id = $1")
+        .bind(pid)
+        .fetch_optional(&state.pool)
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+    let Some(code) = code else {
+        return Err(AppError::NotFound("unknown participant".to_string()));
+    };
+
+    let entry = state
+        .live
+        .get(pid)
+        .unwrap_or_else(|| placeholder_entry(pid, &code));
+    let d = dashboard::card_data(&state.pool, &entry).await;
+    let stale_secs = std::time::Instant::now()
+        .duration_since(entry.last_frame_at)
+        .as_secs();
+
+    // Same merged view the scorer sees: the latched request outlives the frame
+    // that carried it, and the resting flag separates rest from idleness.
+    let mut input = crate::scorer::from_activity(&entry.activity, stale_secs);
+    input.request = entry.request.as_deref().or(input.request);
+    input.resting = entry.resting.or(input.resting);
+    let attention = crate::scorer::score(&input);
+    let reasons = crate::scorer::reasons(&input).join(" · ");
+    let attention_class = if attention >= 0.5 {
+        "attention-high"
+    } else {
+        "attention-low"
+    };
+    let attention_line = if reasons.is_empty() {
+        format!("{attention:.2} · nothing flagged")
+    } else {
+        format!("{attention:.2} · {reasons}")
+    };
+
+    // Session aggregates. Absent when no session is open, or when this
+    // participant has no frames in it yet.
+    let sid: Option<i64> =
+        sqlx::query_scalar("SELECT id FROM sessions WHERE ended_at IS NULL LIMIT 1")
+            .fetch_optional(&state.pool)
+            .await
+            .ok()
+            .flatten();
+    let summary = match sid {
+        Some(sid) => crate::summary::session_summary(&state.pool, sid)
+            .await
+            .ok()
+            .and_then(|s| s.participants.into_iter().find(|p| p.participant_id == pid)),
+        None => None,
+    };
+
+    let mut rows = Vec::new();
+    if let Some(s) = &summary {
+        rows.push(MetricRow {
+            label: "Reps this session",
+            value: s
+                .done_vs_assigned
+                .clone()
+                .unwrap_or_else(|| s.total_reps.to_string()),
+        });
+        rows.push(MetricRow {
+            label: "Time in zone",
+            value: dur_s(s.time_in_zone_s.in_zone),
+        });
+        rows.push(MetricRow {
+            label: "Below zone",
+            value: dur_s(s.time_in_zone_s.below),
+        });
+        rows.push(MetricRow {
+            label: "Above zone",
+            value: dur_s(s.time_in_zone_s.above),
+        });
+        rows.push(MetricRow {
+            label: "Quality (session)",
+            value: dec(s.avg_quality.overall),
+        });
+        rows.push(MetricRow {
+            label: "cons / rom / smooth",
+            value: format!(
+                "{} / {} / {}",
+                dec(s.avg_quality.consistency),
+                dec(s.avg_quality.rom),
+                dec(s.avg_quality.smoothness)
+            ),
+        });
+        rows.push(MetricRow {
+            label: "RPE",
+            value: rpe_line(&s.rpe),
+        });
+        if s.calls + s.urgents > 0 {
+            rows.push(MetricRow {
+                label: "Help requests",
+                value: format!("{} call · {} urgent", s.calls, s.urgents),
+            });
+        }
+        rows.push(MetricRow {
+            label: "Frames",
+            value: s.frames.to_string(),
+        });
+    }
+    rows.push(MetricRow {
+        label: "Reps (last window)",
+        value: d
+            .reps
+            .map(|r| r.to_string())
+            .unwrap_or_else(|| "—".to_string()),
+    });
+    rows.push(MetricRow {
+        label: "Quality (last window)",
+        value: dec(d.quality.map(crate::quality::Quality::average)),
+    });
+    rows.push(MetricRow {
+        label: "Activity (last window)",
+        value: dec(d.intensity),
+    });
+    if let Some(b) = d.battery {
+        rows.push(MetricRow {
+            label: "Battery",
+            value: format!("{b}%"),
+        });
+    }
+    rows.push(MetricRow {
+        label: "Last frame",
+        value: if stale_secs < 2 {
+            "just now".to_string()
+        } else {
+            format!("{stale_secs}s ago")
+        },
+    });
+
+    Ok(Html(
+        MetricsTemplate {
+            pid,
+            attention_class,
+            attention_line,
+            rows,
         }
         .render()
         .map_err(|e| AppError::Internal(e.to_string()))?,
@@ -1528,4 +1732,59 @@ pub async fn admin_create_staff(
 fn is_unique_violation(e: &sqlx::Error) -> bool {
     e.as_database_error()
         .is_some_and(|d| d.code().as_deref() == Some("23505"))
+}
+
+#[cfg(test)]
+mod metrics_format_tests {
+    use super::*;
+    use crate::summary::{QualityAvg, RpeInfo};
+
+    #[test]
+    fn durations_read_as_instructors_say_them() {
+        assert_eq!(dur_s(0), "0s");
+        assert_eq!(dur_s(45), "45s");
+        assert_eq!(dur_s(60), "1m 00s");
+        assert_eq!(dur_s(125), "2m 05s");
+        assert_eq!(dur_s(-3), "0s");
+    }
+
+    #[test]
+    fn unknown_numbers_are_dashes_not_zeros() {
+        assert_eq!(dec(None), "—");
+        assert_eq!(dec(Some(0.0)), "0.00");
+        assert_eq!(dec(Some(0.916)), "0.92");
+    }
+
+    #[test]
+    fn rpe_line_shows_max_last_and_count() {
+        let rpe = |max, last| RpeInfo {
+            count: 3,
+            max,
+            last,
+        };
+        assert_eq!(rpe_line(&rpe(Some(7), Some(5))), "max 7 · last 5 · n=3");
+        assert_eq!(rpe_line(&rpe(Some(7), None)), "max 7 · n=3");
+        assert_eq!(rpe_line(&rpe(None, None)), "—", "no presses is not 'max 0'");
+    }
+
+    #[test]
+    fn session_quality_line_keeps_parts_when_the_aggregate_is_zero() {
+        // The shape the review table and the metrics panel share: headline
+        // first, parts after, so a collapsed aggregate still shows which
+        // dimension collapsed.
+        let q = QualityAvg {
+            consistency: Some(0.9),
+            rom: Some(0.0),
+            smoothness: Some(0.9),
+            overall: Some(0.0),
+        };
+        let line = format!(
+            "{} / {} / {}",
+            dec(q.consistency),
+            dec(q.rom),
+            dec(q.smoothness)
+        );
+        assert_eq!(line, "0.90 / 0.00 / 0.90");
+        assert_eq!(dec(q.overall), "0.00");
+    }
 }

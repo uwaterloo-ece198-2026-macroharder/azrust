@@ -76,6 +76,19 @@
             <h1 class="font-mono text-xl">{{ code }}</h1>
             <p>Rest HR {{ rest }} · Max HR {{ max }}</p>
             {% include "detail_panel.html" %}
+            <!-- Metrics load through htmx so the panel can refresh on its own
+                 without JavaScript of our own: `load` for the first paint,
+                 `every 10s` after the swap brings the same attributes back. -->
+            <section
+                id="metrics"
+                class="card"
+                hx-get="/participants/{{ pid }}/metrics"
+                hx-trigger="load"
+                hx-swap="outerHTML"
+            >
+                <h2 class="mt-0">Session metrics</h2>
+                <p class="text-sm text-gray-500">Loading…</p>
+            </section>
             <!-- Global feedback toast: same contract as the grid (see
                  grid.html). Detail assign/zone posts target #detail-panel;
                  success swaps the panel + fires HX-Trigger `toast`, errors

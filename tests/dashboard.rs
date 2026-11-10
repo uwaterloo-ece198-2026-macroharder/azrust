@@ -269,9 +269,107 @@ async fn detail_page_shows_profile_and_island() {
     assert!(html.contains("D-DET1"));
     assert!(html.contains("chart-"), "Vue chart island mount");
     assert!(html.contains("/zone") && html.contains("/assign"), "zone/assign forms");
+    assert!(
+        html.contains(&format!("/participants/{pid}/metrics")),
+        "metrics panel is wired to its fragment endpoint:\n{html}"
+    );
     assert_eq!(c.get(format!("http://{addr}/participants/999999"))
         .header("cookie", cookie_for(&addr, "dash-coach-02").await)
         .send().await.unwrap().status(), 404);
+}
+
+#[tokio::test]
+async fn metrics_panel_reports_live_and_session_numbers() {
+    let pool = pool().await;
+    let addr = serve(pool.clone()).await;
+    staff(&pool, "dash-coach-03", "instructor").await;
+
+    // A linked, reporting band so the panel has live numbers to format.
+    let hw = "TEST-DASH-MET1";
+    let tok = "dashtok-met1";
+    let hash: String = Sha256::digest(tok.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    sqlx::query("INSERT INTO devices (hw_id, token_hash) VALUES ($1,$2) ON CONFLICT (hw_id) DO UPDATE SET token_hash=$2")
+        .bind(hw).bind(&hash).execute(&pool).await.unwrap();
+    let pid: i64 = sqlx::query(
+        "INSERT INTO participants (code) VALUES ('D-MET1')
+         ON CONFLICT (code) DO UPDATE SET code='D-MET1' RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .map(|r| r.get::<i64, _>("id"))
+    .unwrap();
+    let dev: i64 = sqlx::query("SELECT id FROM devices WHERE hw_id=$1")
+        .bind(hw)
+        .fetch_one(&pool)
+        .await
+        .map(|r| r.get::<i64, _>("id"))
+        .unwrap();
+    sqlx::query("DELETE FROM device_links WHERE device_id=$1 OR participant_id=$2")
+        .bind(dev)
+        .bind(pid)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO device_links (device_id, participant_id) VALUES ($1,$2)")
+        .bind(dev)
+        .bind(pid)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let c = client();
+    let body = serde_json::json!({"type":"frames","boot_id":9181,"frames":[
+        {"seq":0,"ts":1790000000000i64,"dur":5000,"v":2,"activity":{
+            "hr":118,"zone":"in","reps":3,"intensity":0.42,
+            "quality":{"consistency":0.9,"rom":0.9,"smoothness":0.9},"alg":"q1"}}]});
+    assert_eq!(
+        c.post(format!("http://{addr}/api/ingest"))
+            .bearer_auth(tok)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+
+    let cookie = cookie_for(&addr, "dash-coach-03").await;
+    let html = c
+        .get(format!("http://{addr}/participants/{pid}/metrics"))
+        .header("cookie", cookie.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(html.status(), 200);
+    let body = html.text().await.unwrap();
+    assert!(body.contains("Session metrics"), "panel renders:\n{body}");
+    // Live rows carry the numbers that were just ingested, formatted for the
+    // page rather than as raw JSON.
+    assert!(
+        body.contains("Reps (last window)") && body.contains(">3<"),
+        "reps:\n{body}"
+    );
+    assert!(body.contains("0.42"), "activity 0.42:\n{body}");
+    assert!(body.contains("0.90"), "geometric quality 0.90:\n{body}");
+    assert!(body.contains("Last frame"), "freshness row:\n{body}");
+    // The fragment keeps polling after it swaps itself in.
+    assert!(
+        body.contains("hx-trigger=\"every 10s\""),
+        "self-refreshing:\n{body}"
+    );
+
+    assert_eq!(
+        c.get(format!("http://{addr}/participants/999999/metrics"))
+            .header("cookie", cookie)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
 }
 
 #[tokio::test]

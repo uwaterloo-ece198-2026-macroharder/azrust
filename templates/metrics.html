@@ -1,0 +1,15 @@
+<section
+    id="metrics"
+    class="card"
+    hx-get="/participants/{{ pid }}/metrics"
+    hx-trigger="every 10s"
+    hx-swap="outerHTML"
+>
+    <h2 class="mt-0">Session metrics</h2>
+    <p class="attention {{ attention_class }}">{{ attention_line }}</p>
+    <dl class="kv">
+        {% for row in rows %}
+        <div class="kv-row"><dt>{{ row.label }}</dt><dd>{{ row.value }}</dd></div>
+        {% endfor %}
+    </dl>
+</section>

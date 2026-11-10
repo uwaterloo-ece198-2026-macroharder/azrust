@@ -322,6 +322,38 @@
     dd {
         @apply mb-2 text-slate-900;
     }
+    /* Detail-page metrics: a two-column key/value grid. Rows are wrapped in
+       .kv-row with display:contents so each dt/dd is a grid cell and the
+       labels line up down the page regardless of value width. */
+    .kv {
+        display: grid;
+        grid-template-columns: minmax(9rem, max-content) 1fr;
+        gap: 0.25rem 1rem;
+        margin: 0 0 0.5rem;
+    }
+    .kv-row {
+        display: contents;
+    }
+    .kv dt {
+        margin: 0;
+        align-self: center;
+    }
+    .kv dd {
+        margin: 0;
+        font-variant-numeric: tabular-nums;
+        align-self: center;
+    }
+    /* Attention readout at the top of the metrics panel. Colour is never the
+       only carrier: the score and the plain-word reasons are always in text. */
+    .attention {
+        @apply text-sm font-medium;
+    }
+    .attention-high {
+        @apply text-amber-700;
+    }
+    .attention-low {
+        @apply text-slate-600;
+    }
     .bulk-pick {
         width: 24px;
         height: 24px;
