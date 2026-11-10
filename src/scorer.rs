@@ -1,7 +1,9 @@
 /// Advisory attention score (ARCHITECTURE §4, Backend §2).
-/// Shared quality default: below this average the card shows `! check`,
-/// the scorer adds attention, and advisory flags quality. Exact tuning is
-/// still TBD, but every consumer uses this one constant (was 0.5 vs 0.6).
+/// Shared quality default: below this aggregate the card shows `! check`,
+/// the scorer adds attention, and advisory flags quality. The aggregate is the
+/// geometric mean of the three subscores (`from_activity`), so one collapsed
+/// dimension cannot be hidden by two healthy ones. Exact tuning is still TBD,
+/// but every consumer uses this one constant (was 0.5 vs 0.6).
 /// Battery is never ranked (low battery is a badge/flag only).
 pub const QUALITY_CHECK_BELOW: f64 = 0.6;
 pub struct Input<'a> {
@@ -39,13 +41,12 @@ pub fn from_activity(activity: &Option<serde_json::Value>, stale_secs: u64) -> I
         .as_ref()
         .and_then(|a| a.get("intensity"))
         .and_then(|v| v.as_f64());
-    let quality_avg = activity.as_ref().and_then(|a| a.get("quality")).and_then(|q| {
-        let vals = ["consistency", "rom", "smoothness"]
-            .iter()
-            .filter_map(|k| q.get(k).and_then(|v| v.as_f64()))
-            .collect::<Vec<_>>();
-        (!vals.is_empty()).then(|| vals.iter().sum::<f64>() / vals.len() as f64)
-    });
+    // One aggregation, shared with every display surface (crate::quality).
+    let quality_avg = activity
+        .as_ref()
+        .and_then(|a| a.get("quality"))
+        .and_then(crate::quality::Quality::from_json)
+        .map(crate::quality::Quality::average);
     let request = activity
         .as_ref()
         .and_then(|a| a.get("request"))

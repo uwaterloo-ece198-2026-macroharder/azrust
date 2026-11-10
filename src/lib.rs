@@ -9,6 +9,7 @@ pub mod error;
 pub mod ingest;
 pub mod live;
 pub mod protocol;
+pub mod quality;
 pub mod ratelimit;
 pub mod routes;
 pub mod scorer;

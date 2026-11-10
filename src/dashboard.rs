@@ -11,7 +11,9 @@ pub struct CardData {
     pub zone: Option<String>,
     pub reps: Option<i64>,
     pub intensity: Option<f64>,
-    pub quality_avg: Option<f64>,
+    /// All three subscores, or none. The aggregate is derived here rather than
+    /// stored, so no caller can hold a differently-computed one.
+    pub quality: Option<crate::quality::Quality>,
     pub battery: Option<i64>,
     pub rpe: Option<i64>,
     pub request: Option<String>,
@@ -68,13 +70,12 @@ pub async fn card_data(pool: &sqlx::PgPool, e: &LiveEntry) -> CardData {
         None => (None, None, None, None),
     };
     let a = e.activity.as_ref();
-    let quality_avg = a.and_then(|v| v.get("quality")).and_then(|q| {
-        let vals = ["consistency", "rom", "smoothness"]
-            .iter()
-            .filter_map(|k| q.get(k).and_then(|v| v.as_f64()))
-            .collect::<Vec<_>>();
-        (!vals.is_empty()).then(|| vals.iter().sum::<f64>() / vals.len() as f64)
-    });
+    // Straight from the one parser, never a local mean: a second aggregation
+    // here is how the card once said "quality good" while the badge on the same
+    // card said "needs help".
+    let quality = a
+        .and_then(|v| v.get("quality"))
+        .and_then(crate::quality::Quality::from_json);
     CardData {
         pid: e.participant_id,
         code: e.code.clone(),
@@ -86,7 +87,7 @@ pub async fn card_data(pool: &sqlx::PgPool, e: &LiveEntry) -> CardData {
             .map(str::to_string),
         reps: a.and_then(|v| v.get("reps")).and_then(|v| v.as_i64()),
         intensity: a.and_then(|v| v.get("intensity")).and_then(|v| v.as_f64()),
-        quality_avg,
+        quality,
         battery: e.battery,
         rpe: e.rpe,
         request: e.request.clone().or_else(|| {
@@ -123,8 +124,15 @@ struct CardTemplate {
     request_class: &'static str,
     request_banner: String,
     detail: String,
+    show_activity: bool,
+    activity_class: &'static str,
+    activity_pct: u32,
+    activity_text: String,
+    show_quality: bool,
     quality_class: &'static str,
-    quality_label: String,
+    quality_pct: u32,
+    quality_text: String,
+    quality_title: String,
     assign: String,
     zone_range: String,
     battery_class: &'static str,
@@ -202,18 +210,48 @@ fn render_inner(d: &CardData, cmd_status: Option<&str>, oob: bool) -> String {
     if let Some(r) = d.reps {
         parts.push(format!("reps {r}"));
     }
-    if let Some(i) = d.intensity {
-        parts.push(format!("intensity {i:.2}"));
-    }
     if d.resting == Some(true) {
         parts.push("😴 resting".to_string());
     }
-    let (quality_class, quality_label) = match d.quality_avg {
-        Some(q) if q >= quality_good_cutoff() => {
-            ("quality-good", format!("quality ✓ good ({q:.2})"))
+
+    // Activity: 0-1 motion volume. Below the idle threshold it is not just
+    // quiet, it is the thing the attention badge is reacting to, so it turns
+    // amber.
+    let show_activity = d.intensity.is_some();
+    let activity_value = d.intensity.unwrap_or(0.0).clamp(0.0, 1.0);
+    let activity_class = if activity_value < 0.05 { "metric-idle" } else { "" };
+    let activity_pct = (activity_value * 100.0).round() as u32;
+    let activity_text = format!("{activity_value:.2}");
+
+    // Quality: the same aggregate the badge scores, from crate::quality.
+    let show_quality = d.quality.is_some();
+    let (quality_class, quality_pct, quality_text, quality_title) = match d.quality {
+        Some(q) => {
+            let avg = q.average();
+            let class = if avg >= quality_good_cutoff() {
+                "metric-good"
+            } else {
+                "metric-check"
+            };
+            let word = if avg >= quality_good_cutoff() {
+                "✓ good"
+            } else {
+                "! check form"
+            };
+            let title = q
+                .parts()
+                .iter()
+                .map(|(name, v)| format!("{name} {v:.2}"))
+                .collect::<Vec<_>>()
+                .join(" · ");
+            (
+                class,
+                (avg * 100.0).round() as u32,
+                format!("{word} {avg:.2}"),
+                title,
+            )
         }
-        Some(q) => ("quality-check", format!("quality ! check form ({q:.2})")),
-        None => ("", String::new()),
+        None => ("", 0, String::new(), String::new()),
     };
     if let Some(rpe) = d.rpe {
         parts.push(format!("RPE {rpe}"));
@@ -251,8 +289,15 @@ fn render_inner(d: &CardData, cmd_status: Option<&str>, oob: bool) -> String {
         request_class,
         request_banner,
         detail,
+        show_activity,
+        activity_class,
+        activity_pct,
+        activity_text,
+        show_quality,
         quality_class,
-        quality_label,
+        quality_pct,
+        quality_text,
+        quality_title,
         assign,
         zone_range,
         battery_class,
@@ -430,7 +475,7 @@ mod tests {
             zone: zone.map(str::to_string),
             reps: None,
             intensity: None,
-            quality_avg: None,
+            quality: None,
             battery: None,
             rpe: None,
             request: None,
@@ -441,6 +486,36 @@ mod tests {
             zone_low: None,
             zone_high: None,
         }
+    }
+
+    #[test]
+    fn half_rom_does_not_render_as_good_quality() {
+        // The arithmetic mean of (0.9, 0.0, 0.9) is exactly the 0.60 cutoff, so
+        // the old code rendered "✓ good" for half range of motion while the
+        // attention scorer flagged the same window.
+        let mut card = card_with(Some(120), Some("in"));
+        card.quality = Some(crate::quality::Quality {
+            consistency: 0.9,
+            rom: 0.0,
+            smoothness: 0.9,
+        });
+        let html = render_card(&card);
+        assert!(html.contains("check form"), "half ROM is a check:\n{html}");
+        assert!(!html.contains("✓ good"), "not good:\n{html}");
+        assert!(html.contains("width: 0%"), "the meter is empty:\n{html}");
+    }
+
+    #[test]
+    fn glitch_free_reps_render_as_good_quality() {
+        let mut card = card_with(Some(120), Some("in"));
+        card.quality = Some(crate::quality::Quality {
+            consistency: 0.97,
+            rom: 1.0,
+            smoothness: 1.0,
+        });
+        let html = render_card(&card);
+        assert!(html.contains("✓ good"), "stays good:\n{html}");
+        assert!(html.contains("consistency 0.97"), "subscores in the tooltip:\n{html}");
     }
 
     #[test]

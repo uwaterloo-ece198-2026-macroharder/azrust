@@ -12,7 +12,26 @@
     <div class="zone {{ zone_class }}">{{ zone_icon }} {{ zone_label }}</div>
     <div class="request {{ request_class }}">{{ request_banner }}</div>
     <div class="detail">{{ detail }}</div>
-    <div class="quality {{ quality_class }}">{{ quality_label }}</div>
+    <div class="metrics">
+        {% if show_activity %}
+        <div class="metric {{ activity_class }}">
+            <span class="metric-label">activity</span>
+            <span class="meter" aria-hidden="true"
+                ><span class="meter-fill" style="width: {{ activity_pct }}%"></span
+            ></span>
+            <span class="metric-value">{{ activity_text }}</span>
+        </div>
+        {% endif %}
+        {% if show_quality %}
+        <div class="metric {{ quality_class }}" title="{{ quality_title }}">
+            <span class="metric-label">quality</span>
+            <span class="meter" aria-hidden="true"
+                ><span class="meter-fill" style="width: {{ quality_pct }}%"></span
+            ></span>
+            <span class="metric-value">{{ quality_text }}</span>
+        </div>
+        {% endif %}
+    </div>
     <div class="assign">{{ assign }} {{ zone_range }}</div>
     <div class="battery {{ battery_class }}">{{ battery }}</div>
     <div class="stale-note">{{ stale_note }}</div>

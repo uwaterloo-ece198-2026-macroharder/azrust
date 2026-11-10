@@ -368,12 +368,18 @@ pub async fn session_detail(
                 in_z: p.time_in_zone_s.in_zone,
                 above: p.time_in_zone_s.above,
                 reps: p.total_reps,
-                quality: format!(
-                    "{}/{}/{}",
-                    num(p.avg_quality.consistency),
-                    num(p.avg_quality.rom),
-                    num(p.avg_quality.smoothness)
-                ),
+                // Headline aggregate first (same definition as the live
+                // card), then the parts, so a review can be read at a glance
+                // and drilled into without another page.
+                quality: match p.avg_quality.overall {
+                    Some(overall) => format!(
+                        "{overall:.2} · {}/{}/{}",
+                        num(p.avg_quality.consistency),
+                        num(p.avg_quality.rom),
+                        num(p.avg_quality.smoothness)
+                    ),
+                    None => "—".to_string(),
+                },
                 rpe: match (p.rpe.max, p.rpe.last) {
                     (Some(m), last) => format!(
                         "max {m}{} (n={})",

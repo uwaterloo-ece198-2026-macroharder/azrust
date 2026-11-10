@@ -118,3 +118,60 @@ fn reasons_list_all_active_flags() {
     assert!(r.contains(&"idle"));
     assert!(!r.contains(&"weak signal"));
 }
+
+// --- quality aggregation (ACTIVITY_SCORING §10) -------------------------
+
+use ece198_macroharder_azrust::scorer::from_activity;
+use serde_json::json;
+
+fn quality_avg_of(quality: serde_json::Value) -> Option<f64> {
+    let activity = Some(json!({ "quality": quality }));
+    from_activity(&activity, 0).quality_avg
+}
+
+#[test]
+fn half_rom_is_not_hidden_by_two_good_dimensions() {
+    // The arithmetic mean of this set is exactly the 0.60 check threshold, so
+    // the old aggregate reported "no problem" for a participant doing half the
+    // range of motion. The geometric mean must not.
+    let avg = quality_avg_of(json!({ "consistency": 0.9, "rom": 0.0, "smoothness": 0.9 }))
+        .expect("quality present");
+    assert!(
+        avg < 0.01,
+        "half-ROM must not average to a passing score, got {avg}"
+    );
+
+    let activity =
+        Some(json!({ "quality": { "consistency": 0.9, "rom": 0.0, "smoothness": 0.9 } }));
+    let input = from_activity(&activity, 0);
+    assert!(
+        reasons(&input).contains(&"check form"),
+        "half-ROM must flag check form"
+    );
+}
+
+#[test]
+fn healthy_quality_agrees_with_the_arithmetic_mean() {
+    let avg = quality_avg_of(json!({ "consistency": 0.8, "rom": 0.85, "smoothness": 0.9 }))
+        .expect("quality present");
+    assert!(
+        (avg - 0.85).abs() < 0.02,
+        "healthy aggregate should track the mean, got {avg}"
+    );
+    assert!(avg > 0.6);
+}
+
+#[test]
+fn missing_quality_stays_unknown() {
+    let activity = Some(json!({ "hr": 118, "zone": "in" }));
+    assert!(from_activity(&activity, 0).quality_avg.is_none());
+}
+
+#[test]
+fn out_of_range_subscores_are_clamped() {
+    // Ingest rejects >1, but old or foreign rows can carry anything; the
+    // aggregate must stay inside 0..1 rather than producing NaN.
+    let avg = quality_avg_of(json!({ "consistency": 2.0, "rom": 0.8, "smoothness": -1.0 }))
+        .expect("quality present");
+    assert!(avg.is_finite() && (0.0..=1.0).contains(&avg), "got {avg}");
+}

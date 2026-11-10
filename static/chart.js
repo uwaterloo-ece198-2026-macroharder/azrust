@@ -47,13 +47,11 @@
         };
     }
 
-    function qualityAvg(q) {
-        if (q == null) return null;
-        var vals = [q.consistency, q.rom, q.smoothness].filter(function (v) {
-            return typeof v === "number";
-        });
-        if (!vals.length) return null;
-        return vals.reduce(function (a, b) { return a + b; }, 0) / vals.length;
+    // The aggregate comes from the server (`quality_avg`, crate::quality), so
+    // the plotted line and the card label cannot drift apart. Do not recompute
+    // it here: that is exactly how they drifted before.
+    function qualityOf(rec) {
+        return typeof rec.quality_avg === "number" ? rec.quality_avg : null;
     }
 
     // petite-vue store factory. `props` comes from the v-scope expression.
@@ -179,7 +177,7 @@
                                 hr: typeof d.hr === "number" ? d.hr : null,
                                 zone: typeof d.zone === "string" ? d.zone : null,
                                 rpe: typeof d.rpe === "number" ? d.rpe : null,
-                                q: qualityAvg(d.quality),
+                                q: qualityOf(r),
                             };
                         });
                         self.frameCount = pts.length;

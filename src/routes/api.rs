@@ -72,8 +72,17 @@ pub async fn records(
     let out: Vec<_> = rows
         .into_iter()
         .map(|(seq, boot_id, ts, dur_ms, v, typ, data)| {
+            // The aggregate is computed here, once, with the same definition the
+            // card and the attention score use. The chart used to recompute it
+            // in the browser with an arithmetic mean, which is how the plotted
+            // line could disagree with the card label.
+            let quality_avg = data
+                .get("quality")
+                .and_then(crate::quality::Quality::from_json)
+                .map(crate::quality::Quality::average);
             serde_json::json!({"seq": seq, "boot_id": boot_id, "ts": ts,
-                "dur": dur_ms, "v": v, "type": typ, "data": data})
+                "dur": dur_ms, "v": v, "type": typ, "data": data,
+                "quality_avg": quality_avg})
         })
         .collect();
     Ok(Json(serde_json::json!({"participant_id": pid, "records": out})).into_response())

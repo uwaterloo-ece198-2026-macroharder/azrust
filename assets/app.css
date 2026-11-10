@@ -200,10 +200,56 @@
     .request-urgent {
         @apply font-bold text-white bg-red-600 rounded-md px-2 py-1;
     }
-    .quality-good {
+    /* Activity + quality meters. The number is always rendered as text next to
+       the bar, so the bar is decoration and can stay aria-hidden: an
+       instructor at arm's length reads the words, a glance reads the fill. */
+    .metrics {
+        @apply mt-2 flex flex-col gap-1;
+    }
+    .metric {
+        display: grid;
+        grid-template-columns: 4.5rem 1fr auto;
+        align-items: center;
+        gap: 0.5rem;
+        font-size: var(--text-sm);
+        color: var(--color-slate-700);
+    }
+    .metric-label {
+        @apply text-slate-500;
+    }
+    .metric-value {
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+    }
+    .meter {
+        height: 6px;
+        border-radius: 999px;
+        background-color: var(--color-slate-200);
+        overflow: hidden;
+    }
+    .meter-fill {
+        display: block;
+        height: 100%;
+        border-radius: 999px;
+        background-color: var(--color-brand-600);
+        transition: width 0.3s ease;
+    }
+    .metric-idle .meter-fill {
+        background-color: var(--color-amber-500);
+    }
+    .metric-idle .metric-value {
+        @apply text-amber-600 font-semibold;
+    }
+    .metric-good .meter-fill {
+        background-color: var(--color-emerald-600);
+    }
+    .metric-good .metric-value {
         @apply text-emerald-600 font-semibold;
     }
-    .quality-check {
+    .metric-check .meter-fill {
+        background-color: var(--color-amber-500);
+    }
+    .metric-check .metric-value {
         @apply text-amber-600 font-semibold;
     }
     .battery-low {

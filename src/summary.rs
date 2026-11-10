@@ -48,6 +48,9 @@ pub struct QualityAvg {
     pub consistency: Option<f64>,
     pub rom: Option<f64>,
     pub smoothness: Option<f64>,
+    /// The session's headline quality: the same geometric aggregate the card
+    /// shows, over the session means. `None` unless all three are known.
+    pub overall: Option<f64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -167,12 +170,10 @@ fn summarize(
         if let Some(r) = d.get("reps").and_then(|v| v.as_i64()) {
             total_reps += r;
         }
-        if let Some(q) = d.get("quality") {
-            for (slot, key) in [(&mut cons, "consistency"), (&mut rom, "rom"), (&mut smooth, "smoothness")] {
-                if let Some(v) = q.get(key).and_then(|v| v.as_f64()) {
-                    slot.push(v);
-                }
-            }
+        if let Some(q) = d.get("quality").and_then(crate::quality::Quality::from_json) {
+            cons.push(q.consistency);
+            rom.push(q.rom);
+            smooth.push(q.smoothness);
         }
         match d.get("rpe").and_then(|v| v.as_i64()) {
             Some(rpe) if Some(rpe) == prev_rpe => {}
@@ -211,6 +212,10 @@ fn summarize(
             consistency: mean(&cons),
             rom: mean(&rom),
             smoothness: mean(&smooth),
+            overall: match (mean(&cons), mean(&rom), mean(&smooth)) {
+                (Some(c), Some(r), Some(s)) => Some(crate::quality::geometric_mean(&[c, r, s])),
+                _ => None,
+            },
         },
         rpe: RpeInfo {
             count: rpe_count,
