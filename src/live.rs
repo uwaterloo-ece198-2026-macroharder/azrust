@@ -22,6 +22,9 @@ pub struct LiveEntry {
     pub request: Option<String>,
     /// Latest deliberate-rest flag (the band sends it on every frame).
     pub resting: Option<bool>,
+    /// Target zone for the open session, cached so a frame that omits `zone`
+    /// can still be classified (protocol §2.2: the server derives it).
+    pub zone_bounds: Option<(i64, i64)>,
     pub last_frame_at: Instant,
     /// Wall-clock twin of `last_frame_at` for API responses.
     pub last_seen: chrono::DateTime<chrono::Utc>,
@@ -52,6 +55,7 @@ impl LiveEntry {
             rpe: None,
             request: None,
             resting: None,
+            zone_bounds: None,
             last_frame_at: Instant::now(),
             last_seen: chrono::Utc::now(),
             attention: 0.0,
@@ -72,6 +76,18 @@ fn score_entry(e: &mut LiveEntry, stale_secs: u64) {
     input.request = e.request.as_deref();
     // The latest resting flag separates a deliberate rest from idleness.
     input.resting = e.resting;
+    // A band that never received `set_zone` omits the word; derive it from the
+    // HR and the bounds we know, so "above zone" still scores.
+    if input.zone.is_none() {
+        if let Some((low, high)) = e.zone_bounds {
+            let hr = e
+                .activity
+                .as_ref()
+                .and_then(|a| a.get("hr"))
+                .and_then(serde_json::Value::as_i64);
+            input.zone = scorer::zone_word(hr, Some(low), Some(high));
+        }
+    }
     e.attention = scorer::score(&input);
 }
 
@@ -127,6 +143,7 @@ impl LiveState {
             rpe: None,
             request: None,
             resting: None,
+            zone_bounds: None,
             last_frame_at: now,
             last_seen: chrono::Utc::now(),
             attention: 0.0,
@@ -184,6 +201,22 @@ impl LiveState {
         score_entry(e, 0);
         e.dirty = true;
         true
+    }
+
+    /// Remember the open session's zone bounds for this participant, so frames
+    /// that omit `zone` can still be classified and scored. Re-scores only when
+    /// the bounds actually changed: this runs once per packet.
+    pub fn set_zone_bounds(&self, participant_id: i64, bounds: Option<(i64, i64)>) {
+        let mut map = self.inner.write().expect("live lock poisoned");
+        let Some(e) = map.get_mut(&participant_id) else {
+            return;
+        };
+        if e.zone_bounds == bounds {
+            return;
+        }
+        e.zone_bounds = bounds;
+        score_entry(e, 0);
+        e.dirty = true;
     }
 
     pub fn get(&self, participant_id: i64) -> Option<LiveEntry> {
@@ -252,6 +285,38 @@ impl LiveState {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    /// A band that has not received `set_zone` omits the word; the server
+    /// derives it, so "above zone" still scores even before the band echoes it.
+    #[test]
+    fn zone_is_derived_when_the_frame_omits_it() {
+        let live = LiveState::default();
+        let activity = serde_json::json!({"hr": 130});
+        live.update(7, "P-0007", Some(activity), None, None, None, None, None);
+        assert!(
+            live.get(7).unwrap().attention < 0.05,
+            "no zone known yet means no zone weight"
+        );
+        live.set_zone_bounds(7, Some((60, 120)));
+        let e = live.get(7).unwrap();
+        assert!(
+            e.attention >= 0.5,
+            "130 bpm against 60-120 is above zone, got {}",
+            e.attention
+        );
+        // Inside the zone and otherwise quiet: back to zero.
+        live.update(
+            7,
+            "P-0007",
+            Some(serde_json::json!({"hr": 94})),
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert!(live.get(7).unwrap().attention < 0.05, "94 bpm is in zone");
+    }
 
     /// A device that goes silent must re-emit once it flips fresh→stale,
     /// with no new frames arriving — otherwise the grid never marks it.
@@ -343,6 +408,20 @@ pub async fn record_packet(
             .flatten()
             .flatten();
     let Some(code) = code else { return };
+    // Target zone for the open session: a band that has not received
+    // `set_zone` omits the word, and the server derives it from this.
+    let bounds: Option<(i32, i32)> = sqlx::query_as(
+        "SELECT z.low_bpm, z.high_bpm
+           FROM session_zones z
+           JOIN sessions s ON s.id = z.session_id
+          WHERE s.ended_at IS NULL AND z.participant_id = $1
+          LIMIT 1",
+    )
+    .bind(participant_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
     let mut activity = None;
     let mut location = None;
     let mut battery = None;
@@ -382,5 +461,11 @@ pub async fn record_packet(
         rpe,
         request,
         resting,
+    );
+    // After the update, so the entry exists: this re-scores with the derived
+    // zone when the bounds are new, and is a no-op when they are unchanged.
+    live.set_zone_bounds(
+        participant_id,
+        bounds.map(|(lo, hi)| (i64::from(lo), i64::from(hi))),
     );
 }

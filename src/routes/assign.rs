@@ -233,6 +233,11 @@ pub async fn zone(
     .execute(&state.pool)
     .await
     .map_err(|e| AppError::Internal(e.to_string()))?;
+    // Make the new bounds visible immediately: the card derives the zone word
+    // from them when the band has not echoed `set_zone` back yet.
+    state
+        .live
+        .set_zone_bounds(pid, Some((b.low_bpm, b.high_bpm)));
     let dev = linked_device(&state.pool, pid).await?;
     let outcome = if let Some(d) = dev {
         let (_, dispatch) = state.registry.dispatch(

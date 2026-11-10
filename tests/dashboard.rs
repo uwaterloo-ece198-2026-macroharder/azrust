@@ -693,3 +693,146 @@ async fn admin_manages_participants_devices_staff() {
         .send().await.unwrap();
     assert_eq!(res.status(), 403);
 }
+
+/// Suffix of the grid HTML that belongs to one participant's card.
+fn card_html<'a>(html: &'a str, pid: i64) -> &'a str {
+    let marker = format!("id=\"card-{pid}\"");
+    let start = html.find(&marker).unwrap_or(0);
+    let rest = &html[start..];
+    let end = rest.find("id=\"card-").filter(|i| *i > 0).unwrap_or(rest.len());
+    &rest[..end]
+}
+
+#[tokio::test]
+async fn card_derives_the_zone_when_the_band_omits_it() {
+    let pool = pool().await;
+    let addr = serve(pool.clone()).await;
+    staff(&pool, "dash-zone-coach", "instructor").await;
+
+    let hw = "TEST-DASH-ZONE1";
+    let tok = "dashtok-zone1";
+    let hash: String = Sha256::digest(tok.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    sqlx::query("INSERT INTO devices (hw_id, token_hash) VALUES ($1,$2) ON CONFLICT (hw_id) DO UPDATE SET token_hash=$2")
+        .bind(hw).bind(&hash).execute(&pool).await.unwrap();
+    let pid: i64 = sqlx::query(
+        "INSERT INTO participants (code) VALUES ('D-ZONE1')
+         ON CONFLICT (code) DO UPDATE SET code='D-ZONE1' RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .map(|r| r.get::<i64, _>("id"))
+    .unwrap();
+    let dev: i64 = sqlx::query("SELECT id FROM devices WHERE hw_id=$1")
+        .bind(hw)
+        .fetch_one(&pool)
+        .await
+        .map(|r| r.get::<i64, _>("id"))
+        .unwrap();
+    sqlx::query("DELETE FROM device_links WHERE device_id=$1 OR participant_id=$2")
+        .bind(dev)
+        .bind(pid)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO device_links (device_id, participant_id) VALUES ($1,$2)")
+        .bind(dev)
+        .bind(pid)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // An open session with a target zone of 60-120 for this participant.
+    let sid: i64 = match sqlx::query_scalar::<_, i64>(
+        "SELECT id FROM sessions WHERE ended_at IS NULL LIMIT 1",
+    )
+    .fetch_optional(&pool)
+    .await
+    .unwrap()
+    {
+        Some(id) => id,
+        None => sqlx::query_scalar::<_, i64>(
+            "INSERT INTO sessions (started_at) VALUES (now()) RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+    };
+    sqlx::query(
+        "INSERT INTO session_zones (session_id, participant_id, low_bpm, high_bpm)
+         VALUES ($1,$2,60,120)
+         ON CONFLICT (session_id, participant_id)
+         DO UPDATE SET low_bpm=60, high_bpm=120",
+    )
+    .bind(sid)
+    .bind(pid)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let c = client();
+    let coach = cookie_for(&addr, "dash-zone-coach").await;
+    let mut seq = 0;
+    let send_hr = |hr: i64, seq: &mut i64| {
+        let body = serde_json::json!({"type":"frames","boot_id":5150,"frames":[
+            {"seq":*seq,"ts":1790000000000i64+*seq*5000,"dur":5000,"v":2,
+             "activity":{"hr":hr}}]});
+        *seq += 1;
+        let (addr, tok) = (addr.clone(), tok);
+        async move {
+            client()
+                .post(format!("http://{addr}/api/ingest"))
+                .bearer_auth(tok)
+                .json(&body)
+                .send()
+                .await
+                .unwrap()
+                .status()
+        }
+    };
+
+    // 94 bpm against 60-120, with no `zone` field from the band.
+    assert_eq!(send_hr(94, &mut seq).await, 200);
+    let grid = c
+        .get(format!("http://{addr}/"))
+        .header("cookie", coach.clone())
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let card = card_html(&grid, pid);
+    assert!(card.contains("in zone"), "derived in zone:\n{card}");
+    assert!(!card.contains("no zone"), "not 'no zone':\n{card}");
+
+    // 130 bpm: above, and it scores as over-zone even though the band never
+    // said so.
+    assert_eq!(send_hr(130, &mut seq).await, 200);
+    let grid = c
+        .get(format!("http://{addr}/"))
+        .header("cookie", coach)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let card = card_html(&grid, pid);
+    assert!(card.contains("above zone"), "derived above:\n{card}");
+    let latest: serde_json::Value = c
+        .get(format!("http://{addr}/api/participants/{pid}/latest"))
+        .header("cookie", cookie_for(&addr, "dash-zone-coach").await)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        latest["attention"].as_f64().unwrap() > 0.45,
+        "over-zone adds its weight: {latest}"
+    );
+}

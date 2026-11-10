@@ -76,15 +76,21 @@ pub async fn card_data(pool: &sqlx::PgPool, e: &LiveEntry) -> CardData {
     let quality = a
         .and_then(|v| v.get("quality"))
         .and_then(crate::quality::Quality::from_json);
+    let hr = a.and_then(|v| v.get("hr")).and_then(|v| v.as_i64());
+    // The band omits `zone` until it has received `set_zone`; derive it from
+    // the HR and the bounds we already hold rather than telling the instructor
+    // "no zone" next to a zone range we just printed (protocol §2.2).
+    let zone = a
+        .and_then(|v| v.get("zone"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .or_else(|| crate::scorer::zone_word(hr, zone_low, zone_high).map(str::to_string));
     CardData {
         pid: e.participant_id,
         code: e.code.clone(),
         attention: e.attention,
-        hr: a.and_then(|v| v.get("hr")).and_then(|v| v.as_i64()),
-        zone: a
-            .and_then(|v| v.get("zone"))
-            .and_then(|v| v.as_str())
-            .map(str::to_string),
+        hr,
+        zone,
         reps: a.and_then(|v| v.get("reps")).and_then(|v| v.as_i64()),
         intensity: a.and_then(|v| v.get("intensity")).and_then(|v| v.as_f64()),
         quality,

@@ -19,6 +19,27 @@ pub struct Input<'a> {
 
 pub const STALE_AFTER_SECS: u64 = 15;
 
+/// Classify a heart rate against the participant's target zone.
+///
+/// The band sends `zone` only once it has received `set_zone`; the protocol
+/// says the server derives the word when the band omits it (§2.2), and every
+/// surface should use the same derivation — otherwise a card can show
+/// "no zone" next to a zone it already knows, which is what happened before
+/// this existed.
+pub fn zone_word(hr: Option<i64>, low: Option<i64>, high: Option<i64>) -> Option<&'static str> {
+    let (hr, low, high) = (hr?, low?, high?);
+    if high < low {
+        return None;
+    }
+    Some(if hr < low {
+        "below"
+    } else if hr > high {
+        "above"
+    } else {
+        "in"
+    })
+}
+
 /// Build scorer input from a stored activity section (shared by live
 /// updates and the volunteer ranking). `request`/`resting` ride inside the
 /// same activity object (MacroBand additive fields); when the live entry
@@ -130,4 +151,28 @@ pub fn reasons(i: &Input) -> Vec<&'static str> {
         r.push("stale");
     }
     r
+}
+
+#[cfg(test)]
+mod zone_tests {
+    use super::zone_word;
+
+    #[test]
+    fn classifies_against_the_bounds() {
+        assert_eq!(zone_word(Some(94), Some(60), Some(120)), Some("in"));
+        assert_eq!(zone_word(Some(59), Some(60), Some(120)), Some("below"));
+        assert_eq!(zone_word(Some(121), Some(60), Some(120)), Some("above"));
+        // boundaries belong to the zone, matching "safe range" in the product
+        assert_eq!(zone_word(Some(60), Some(60), Some(120)), Some("in"));
+        assert_eq!(zone_word(Some(120), Some(60), Some(120)), Some("in"));
+    }
+
+    #[test]
+    fn refuses_to_guess() {
+        assert_eq!(zone_word(None, Some(60), Some(120)), None);
+        assert_eq!(zone_word(Some(94), None, Some(120)), None);
+        assert_eq!(zone_word(Some(94), Some(60), None), None);
+        // a swapped pair is a data error, not an "above"/"below" answer
+        assert_eq!(zone_word(Some(94), Some(120), Some(60)), None);
+    }
 }
