@@ -2,6 +2,9 @@
 # Install the standalone Tailwind CLI for build.rs (one-time setup).
 # Puts the pinned release in tools/ (gitignored); build.rs also accepts
 # $TAILWIND_BIN or a `tailwindcss` already on PATH (e.g. global install).
+# tools/tailwindcss is preferred over PATH: a globally installed `tailwindcss`
+# is often a pnpm/npm shim around the JS CLI, which needs the npm package in
+# the project's node_modules to resolve `@import "tailwindcss"`.
 #
 # TAILWIND_VER here MUST match TAILWIND_RELEASE in build.rs.
 set -eu
