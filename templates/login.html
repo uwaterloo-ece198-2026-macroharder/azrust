@@ -15,8 +15,11 @@
         <script src="{{ crate::assets::htmx() }}"></script>
     </head>
     <body>
-        <main class="max-w-sm mx-auto mt-24 p-6 rounded-xl shadow-sm bg-white">
-            <h1 class="text-xl font-bold mb-4">Instructor login</h1>
+        <main class="login-wrap">
+          <div class="login-panel">
+            <div class="login-mark" aria-hidden="true"></div>
+            <h1>Instructor login</h1>
+            <p class="login-sub">Sign in to Azrust</p>
             {% if has_error %}
             <div class="error banner" role="alert">{{ error }}</div>
             {% endif %}
@@ -104,6 +107,7 @@
                 })();
             </script>
             {% endif %}
+          </div>
         </main>
     </body>
 </html>

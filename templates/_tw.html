@@ -1,5 +1,24 @@
 <!-- Shared theme head: compiled Tailwind stylesheet (assets/app.css →
      static/app.css via build.rs + the Tailwind CLI; no runtime browser
      build, no CDN CSS). Included by every full-page template; page_shell
-     in dashboard.rs embeds this same file (single source of truth). -->
+     in dashboard.rs embeds this same file raw (single source of truth), so
+     keep it free of template syntax other than the css_hash marker. -->
+<meta name="color-scheme" content="light dark" />
+<meta name="theme-color" content="#eef2f8" media="(prefers-color-scheme: light)" />
+<meta name="theme-color" content="#06080d" media="(prefers-color-scheme: dark)" />
+<script>
+    // Theme preference (auto | light | dark), applied before first paint so
+    // there is no light/dark flash. "auto" leaves data-theme unset and the
+    // CSS follows prefers-color-scheme. The header toggle cycles it.
+    (function () {
+        var d = document.documentElement;
+        var p = "auto";
+        try { p = localStorage.getItem("azrust-theme") || "auto"; } catch (e) {}
+        d.setAttribute("data-theme-pref", p);
+        if (p === "light" || p === "dark") d.setAttribute("data-theme", p);
+    })();
+</script>
 <link rel="stylesheet" href="/static/app.css?v={{ crate::assets::css_hash() }}" />
+<!-- Liquid Glass refraction (SVG displacement backdrop-filter, Chromium
+     only; other browsers keep the CSS frosted fallback). UI only. -->
+<script src="/static/liquid-glass.js?v=1" defer></script>

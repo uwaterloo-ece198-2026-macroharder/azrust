@@ -23,6 +23,33 @@
     var QUALITY_CHECK = "#d97706";
     var RPE_COLOR = "#7c3aed";
 
+    // Axis/grid/legend colours come from the page theme (CSS custom
+    // properties in assets/app.css) so the canvas follows light/dark mode.
+    function themeColors() {
+        var cs = getComputedStyle(document.documentElement);
+        var text = (cs.getPropertyValue("--chart-text") || "").trim() || "#6b7280";
+        var grid = (cs.getPropertyValue("--chart-grid") || "").trim() || "rgba(0,0,0,0.08)";
+        return { text: text, grid: grid };
+    }
+    function applyTheme(chart) {
+        var c = themeColors();
+        var o = chart.options;
+        if (o.plugins && o.plugins.legend && o.plugins.legend.labels) {
+            o.plugins.legend.labels.color = c.text;
+        }
+        ["x", "y", "y1"].forEach(function (k) {
+            var sc = o.scales && o.scales[k];
+            if (!sc) return;
+            sc.ticks = sc.ticks || {};
+            sc.ticks.color = c.text;
+            sc.grid = sc.grid || {};
+            sc.grid.color = c.grid;
+            sc.border = sc.border || {};
+            sc.border.color = c.grid;
+            if (sc.title) sc.title.color = c.text;
+        });
+    }
+
     function fmtTime(ms) {
         try {
             return new Date(ms).toLocaleTimeString([], {
@@ -292,6 +319,9 @@
                     datasets.push(rpeDataset(rpeData));
                 }
 
+                var tc = themeColors();
+                window.Chart.defaults.font.family =
+                    getComputedStyle(document.body).fontFamily;
                 chartInst = new window.Chart(canvas, {
                     type: "line",
                     data: { datasets: datasets },
@@ -300,7 +330,10 @@
                         maintainAspectRatio: false,
                         interaction: { mode: "index", intersect: false },
                         plugins: {
-                            legend: { display: true },
+                            legend: {
+                                display: true,
+                                labels: { color: tc.text, usePointStyle: true, boxWidth: 8 },
+                            },
                             tooltip: {
                                 callbacks: {
                                     title: function (items) {
@@ -347,6 +380,19 @@
                         },
                     },
                 });
+                applyTheme(chartInst);
+                chartInst.update("none");
+                // Re-colour on theme toggle or OS appearance change.
+                var retheme = function () {
+                    if (!chartInst) return;
+                    applyTheme(chartInst);
+                    chartInst.update("none");
+                };
+                document.addEventListener("azrust:theme", retheme);
+                if (window.matchMedia) {
+                    var mq = window.matchMedia("(prefers-color-scheme: dark)");
+                    if (mq.addEventListener) mq.addEventListener("change", retheme);
+                }
             },
         };
     }
