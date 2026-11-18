@@ -33,11 +33,16 @@
         hx-target="#detail-panel"
         hx-swap="outerHTML"
     >
-        <input class="field" name="exercise" placeholder="exercise" aria-label="Exercise" required /><select
+        <input class="field" name="exercise" list="exercise-list" autocomplete="off" placeholder="exercise" aria-label="Exercise" required /><select
             class="field"
             name="category"
             aria-label="Category"
-        >{% include "_category_options.html" %}</select><input
+        >{% include "_category_options.html" %}</select><select
+            class="field"
+            name="tracking"
+            aria-label="Tracking"
+            title="How the band measures this exercise"
+        >{% include "_tracking_options.html" %}</select><input
             class="field"
             name="target_reps"
             type="number"

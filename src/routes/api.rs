@@ -174,7 +174,7 @@ pub async fn export(
                 "total_reps", "avg_consistency", "avg_rom", "avg_smoothness", "rpe_count",
                 "rpe_max", "rpe_last", "battery_low", "calls", "urgents", "resting_windows",
                 "assigned_exercise", "assigned_target",
-                "done_vs_assigned",
+                "done_vs_assigned", "total_timed_s",
             ])
             .map_err(|e| AppError::Internal(e.to_string()))?;
             for p in &sum.participants {
@@ -205,6 +205,7 @@ pub async fn export(
                         .map(|v| v.to_string())
                         .unwrap_or_default(),
                     p.done_vs_assigned.clone().unwrap_or_default(),
+                    format!("{:.1}", p.total_timed_s),
                 ])
                 .map_err(|e| AppError::Internal(e.to_string()))?;
             }

@@ -83,6 +83,7 @@ The device does not send participant or session identifiers. The server resolves
 | `reps` | integer | Repetitions completed in the window for the currently assigned exercise. Omitted when no exercise is assigned or the band is not worn |
 | `intensity` | number | Motion intensity for the window, 0.0–1.0 (ENMO, calibrated — see `MacroBand/docs/ACTIVITY_SCORING.md`) |
 | `quality` | object | Movement quality for the assigned exercise (see below). Present mainly during strength blocks |
+| `timed_s` | number | Seconds of the window spent holding still (plank, wall sit, stretch) or moving (carry), 0 to `dur`/1000. Sent only for hold/timed exercises (additive; MacroBand ACTIVITY_SCORING §5.5) |
 | `alg` | string | Definition tag for `intensity`/`quality`, e.g. `q1` (additive; see **Data Protocol v3 Delta**) |
 
 `quality` object (all values 0.0–1.0, higher is better; definitions in `MacroBand/docs/ACTIVITY_SCORING.md` §6):
@@ -182,7 +183,7 @@ Defined commands:
 | --- | --- | --- |
 | `set_block` | `block` = `warmup` \| `cardio` \| `strength` \| `cooldown` | Store the session phase; show it on the band status screen. Pushed to every linked band when the instructor changes block, and queued for a freshly linked band |
 | `set_zone` | `low_bpm`, `high_bpm` | Store the target HR zone; use it to set the `zone` field and to fire a local over-zone cue |
-| `set_exercise` | `exercise`, `category`, optional `target_reps` | Select the rep-count / quality algorithm for that movement; give a short "new assignment" cue (LED / OLED line) |
+| `set_exercise` | `exercise`, `category`, optional `tracking`, optional `target_reps` | Select the rep-count / quality algorithm for that movement. `category` is one of the clinic functional categories (`squat_lunge`, `push`, `pull`, `hinge`, `core`, `carry`, `mobility`, `stretch`, or `cardio` for machine work). `tracking` (`reps`, `hold`, `timed`, `none`) overrides the category default; omitted means the default. Blank values are omitted, never sent as `""`. Additive: older bands ignore `tracking`; give a short "new assignment" cue (LED / OLED line) |
 | `cue` | `kind` = `over_zone` | `assignment` | `ease_off` | Fire the corresponding LED / haptic buzz without changing measurement |
 
 A device that receives an **unknown `cmd`** must ignore it and reply `command_ack` with `status: "ignored"`. This keeps older firmware safe as new commands are added.

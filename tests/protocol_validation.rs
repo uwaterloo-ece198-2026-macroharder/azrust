@@ -25,6 +25,7 @@ fn base_frame(seq: i64) -> Frame {
             resting: None,
             request: None,
             alg: Some("q1".to_string()),
+            timed_s: None,
             quality: Some(Quality {
                 consistency: 0.88,
                 rom: 0.72,
@@ -91,6 +92,28 @@ fn accepts_unknown_algorithm_tag() {
     let mut f = base_frame(41);
     f.activity.as_mut().unwrap().alg = Some("q2-experimental".to_string());
     assert!(validate(&packet(vec![f]), NOW_MS).is_ok());
+}
+
+#[test]
+fn accepts_timed_seconds_within_the_window() {
+    for ok in [0.0, 2.5, 5.0] {
+        let mut f = base_frame(41);
+        f.activity.as_mut().unwrap().timed_s = Some(ok);
+        assert!(validate(&packet(vec![f]), NOW_MS).is_ok(), "timed_s {ok} should pass");
+    }
+}
+
+#[test]
+fn rejects_timed_seconds_outside_the_window() {
+    // dur is 5000 ms, so more than 5 s of hold in one window is impossible.
+    for bad in [-0.1, 5.1, f64::NAN, f64::INFINITY] {
+        let mut f = base_frame(41);
+        f.activity.as_mut().unwrap().timed_s = Some(bad);
+        assert!(
+            validate(&packet(vec![f]), NOW_MS).is_err(),
+            "timed_s {bad} should be rejected"
+        );
+    }
 }
 
 #[test]

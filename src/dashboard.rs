@@ -21,6 +21,9 @@ pub struct CardData {
     pub stale_secs: u64,
     pub exercise: Option<String>,
     pub target_reps: Option<i64>,
+    /// Hold/carry seconds summed over the current assignment (band
+    /// `activity.timed_s`). None when the band sent none.
+    pub timed_s: Option<f64>,
     pub zone_low: Option<i64>,
     pub zone_high: Option<i64>,
 }
@@ -35,13 +38,22 @@ pub async fn card_data(pool: &sqlx::PgPool, e: &LiveEntry) -> CardData {
             .ok()
             .flatten()
             .flatten();
-    let (exercise, target_reps, zone_low, zone_high) = match session {
+    let (exercise, target_reps, timed_s, zone_low, zone_high) = match session {
         Some(sid) => {
             // NOTE: INTEGER columns decode to i32, never i64.
-            let a: Option<(String, Option<i32>)> = sqlx::query_as(
-                "SELECT exercise, target_reps FROM assignments
-                 WHERE session_id = $1 AND participant_id = $2
-                 ORDER BY assigned_at DESC LIMIT 1",
+            // timed_s sums the windows received since this assignment was
+            // made. received_at is server time, like assigned_at, so band
+            // clock skew cannot pull old windows in.
+            let a: Option<(String, Option<i32>, Option<f64>)> = sqlx::query_as(
+                "SELECT a.exercise, a.target_reps,
+                        (SELECT SUM((r.data->>'timed_s')::float8) FROM records r
+                          WHERE r.participant_id = a.participant_id
+                            AND r.session_id = a.session_id
+                            AND r.type = 'activity'
+                            AND r.received_at >= a.assigned_at)
+                 FROM assignments a
+                 WHERE a.session_id = $1 AND a.participant_id = $2
+                 ORDER BY a.assigned_at DESC LIMIT 1",
             )
             .bind(sid)
             .bind(e.participant_id)
@@ -59,15 +71,15 @@ pub async fn card_data(pool: &sqlx::PgPool, e: &LiveEntry) -> CardData {
             .await
             .ok()
             .flatten();
-            let (exercise, target_reps) = a
-                .map(|(ex, tr)| (Some(ex), tr.map(i64::from)))
-                .unwrap_or((None, None));
+            let (exercise, target_reps, timed_s) = a
+                .map(|(ex, tr, ts)| (Some(ex), tr.map(i64::from), ts))
+                .unwrap_or((None, None, None));
             let (zone_low, zone_high) = z
                 .map(|(lo, hi)| (Some(i64::from(lo)), Some(i64::from(hi))))
                 .unwrap_or((None, None));
-            (exercise, target_reps, zone_low, zone_high)
+            (exercise, target_reps, timed_s, zone_low, zone_high)
         }
-        None => (None, None, None, None),
+        None => (None, None, None, None, None),
     };
     let a = e.activity.as_ref();
     // Straight from the one parser, never a local mean: a second aggregation
@@ -110,9 +122,16 @@ pub async fn card_data(pool: &sqlx::PgPool, e: &LiveEntry) -> CardData {
             .as_secs(),
         exercise,
         target_reps,
+        timed_s,
         zone_low,
         zone_high,
     }
+}
+
+/// Whole seconds as m:ss, e.g. 65 -> "1:05".
+pub fn mmss(secs: f64) -> String {
+    let s = secs.max(0.0).round() as u64;
+    format!("{}:{:02}", s / 60, s % 60)
 }
 
 #[derive(Template)]
@@ -224,6 +243,9 @@ fn render_inner(d: &CardData, cmd_status: Option<&str>, oob: bool) -> String {
     let mut parts = Vec::new();
     if let Some(r) = d.reps {
         parts.push(format!("reps {r}"));
+    }
+    if let Some(t) = d.timed_s {
+        parts.push(format!("time {}", mmss(t)));
     }
     if d.resting == Some(true) {
         parts.push("😴 resting".to_string());
@@ -473,6 +495,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mmss_formats_hold_time() {
+        assert_eq!(super::mmss(0.0), "0:00");
+        assert_eq!(super::mmss(4.6), "0:05");
+        assert_eq!(super::mmss(65.0), "1:05");
+        assert_eq!(super::mmss(-3.0), "0:00");
+    }
+
+    #[test]
+    fn card_shows_hold_time_when_present() {
+        let mut d = card_with(Some(110), Some("in"));
+        d.timed_s = Some(42.0);
+        assert!(super::render_card(&d).contains("time 0:42"));
+        d.timed_s = None;
+        assert!(!super::render_card(&d).contains("time 0:"));
+    }
+
+    #[test]
     fn page_shell_links_compiled_css() {
         let html = page_shell("t", "<p>hi</p>");
         assert!(!html.contains("{{"), "unrendered template marker in page_shell");
@@ -499,6 +538,7 @@ mod tests {
             stale_secs: 0,
             exercise: None,
             target_reps: None,
+            timed_s: None,
             zone_low: None,
             zone_high: None,
         }

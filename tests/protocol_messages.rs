@@ -78,13 +78,47 @@ fn set_exercise_command_serializes_exact_shape() {
         cmd: Command::SetExercise {
             exercise: "goblet_squat".to_string(),
             category: Some("squat_lunge".to_string()),
+            tracking: None,
             target_reps: Some(15),
         },
     };
+    // No tracking: the field is omitted, so older bands see the v0.2 shape.
     assert_eq!(
         serde_json::to_string(&m).unwrap(),
         r#"{"type":"command","cmd_id":56,"cmd":"set_exercise","exercise":"goblet_squat","category":"squat_lunge","target_reps":15}"#
     );
+}
+
+#[test]
+fn set_exercise_command_carries_tracking() {
+    let m = ServerMessage::Command {
+        cmd_id: 57,
+        cmd: Command::SetExercise {
+            exercise: "wall_sit".to_string(),
+            category: Some("squat_lunge".to_string()),
+            tracking: Some("hold".to_string()),
+            target_reps: None,
+        },
+    };
+    assert_eq!(
+        serde_json::to_string(&m).unwrap(),
+        r#"{"type":"command","cmd_id":57,"cmd":"set_exercise","exercise":"wall_sit","category":"squat_lunge","tracking":"hold"}"#
+    );
+}
+
+#[test]
+fn set_exercise_without_tracking_still_parses() {
+    // Commands queued before the upgrade have no tracking field.
+    let m: ServerMessage = serde_json::from_str(
+        r#"{"type":"command","cmd_id":58,"cmd":"set_exercise","exercise":"goblet_squat","category":"squat_lunge"}"#,
+    )
+    .unwrap();
+    match m {
+        ServerMessage::Command { cmd: Command::SetExercise { tracking, .. }, .. } => {
+            assert_eq!(tracking, None)
+        }
+        other => panic!("unexpected {other:?}"),
+    }
 }
 
 #[test]

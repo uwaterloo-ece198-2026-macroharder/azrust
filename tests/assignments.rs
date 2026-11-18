@@ -173,6 +173,87 @@ async fn instructor_assign_reaches_live_band() {
 }
 
 #[tokio::test]
+async fn assign_forwards_tracking_and_validates_it() {
+    let (addr, pool, _) = server().await;
+    staff(&pool, "asn-coach-trk", "instructor").await;
+    let (_, pid) = linked(&pool, "TRK1").await;
+    let mut ws = band(addr, "asntok-TRK1", 107).await;
+    let cookie = coach_cookie(addr, "asn-coach-trk").await;
+    let c = http_client();
+
+    // Explicit tracking reaches the band and is stored.
+    let res = c.post(format!("http://{addr}/participants/{pid}/assign"))
+        .header("cookie", cookie.clone())
+        .json(&serde_json::json!({"exercise":"Wall sits","category":"squat_lunge","tracking":"hold"}))
+        .send().await.unwrap();
+    assert_eq!(res.status(), 200);
+    let cmd = next_json(&mut ws).await;
+    assert_eq!(cmd["cmd"], "set_exercise");
+    assert_eq!(cmd["category"], "squat_lunge");
+    assert_eq!(cmd["tracking"], "hold");
+    let stored: Option<String> = sqlx::query_scalar(
+        "SELECT tracking FROM assignments WHERE participant_id = $1 ORDER BY id DESC LIMIT 1",
+    )
+    .bind(pid).fetch_one(&pool).await.unwrap();
+    assert_eq!(stored.as_deref(), Some("hold"));
+
+    // Blank dropdowns (HTML forms send "") are omitted, not sent as values.
+    let res = c.post(format!("http://{addr}/participants/{pid}/assign"))
+        .header("cookie", cookie.clone())
+        .json(&serde_json::json!({"exercise":"Goblet squats","category":"","tracking":""}))
+        .send().await.unwrap();
+    assert_eq!(res.status(), 200);
+    let cmd = next_json(&mut ws).await;
+    assert!(cmd.get("category").is_none(), "blank category omitted: {cmd}");
+    assert!(cmd.get("tracking").is_none(), "blank tracking omitted: {cmd}");
+
+    // Unknown tracking mode -> 400, nothing stored or sent.
+    let res = c.post(format!("http://{addr}/participants/{pid}/assign"))
+        .header("cookie", cookie)
+        .json(&serde_json::json!({"exercise":"Plank","category":"core","tracking":"forever"}))
+        .send().await.unwrap();
+    assert_eq!(res.status(), 400);
+}
+
+#[tokio::test]
+async fn hold_time_is_summed_on_the_live_card() {
+    let (addr, pool, _) = server().await;
+    staff(&pool, "asn-coach-hold", "instructor").await;
+    let (token, pid) = linked(&pool, "HOLD1").await;
+    let cookie = coach_cookie(addr, "asn-coach-hold").await;
+    let c = http_client();
+
+    let res = c.post(format!("http://{addr}/participants/{pid}/assign"))
+        .header("cookie", cookie.clone())
+        .json(&serde_json::json!({"exercise":"Plank","category":"core","tracking":"hold"}))
+        .send().await.unwrap();
+    assert_eq!(res.status(), 200);
+
+    // Two hold windows after the assignment: 4.0 s + 5.0 s = 0:09.
+    let now = chrono::Utc::now().timestamp_millis();
+    let body = serde_json::json!({"type":"frames","boot_id":4401,"frames":[
+        {"seq":0,"ts":now - 5000,"dur":5000,"v":2,"activity":{"intensity":0.0,"timed_s":4.0}},
+        {"seq":1,"ts":now,"dur":5000,"v":2,"activity":{"intensity":0.0,"timed_s":5.0}}]});
+    let res = c.post(format!("http://{addr}/api/ingest"))
+        .bearer_auth(&token).json(&body).send().await.unwrap();
+    assert_eq!(res.status(), 200);
+
+    let html = c.get(format!("http://{addr}/")).header("cookie", cookie.clone())
+        .send().await.unwrap().text().await.unwrap();
+    assert!(html.contains("time 0:09"), "card shows summed hold time");
+
+    // A new assignment starts the clock again.
+    let res = c.post(format!("http://{addr}/participants/{pid}/assign"))
+        .header("cookie", cookie.clone())
+        .json(&serde_json::json!({"exercise":"Goblet squats","category":"squat_lunge"}))
+        .send().await.unwrap();
+    assert_eq!(res.status(), 200);
+    let html = c.get(format!("http://{addr}/")).header("cookie", cookie)
+        .send().await.unwrap().text().await.unwrap();
+    assert!(!html.contains("time 0:09"), "old hold time does not carry over");
+}
+
+#[tokio::test]
 async fn assign_queues_offline_then_flushes_on_connect() {
     let (addr, pool, _) = server().await;
     staff(&pool, "asn-coach-02", "instructor").await;

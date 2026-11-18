@@ -25,6 +25,8 @@
                 <input
                     class="field"
                     name="exercise"
+                    list="exercise-list"
+                    autocomplete="off"
                     placeholder="exercise for checked cards"
                     aria-label="Exercise for checked cards"
                     required
@@ -32,7 +34,12 @@
                     class="field"
                     name="category"
                     aria-label="Category"
-                >{% include "_category_options.html" %}</select><input
+                >{% include "_category_options.html" %}</select><select
+            class="field"
+            name="tracking"
+            aria-label="Tracking"
+            title="How the band measures this exercise"
+        >{% include "_tracking_options.html" %}</select><input
                     class="field"
                     name="target_reps"
                     type="number"
@@ -313,6 +320,7 @@
                             participant_ids: ids,
                             exercise: f.get("exercise"),
                             category: f.get("category") || null,
+                            tracking: f.get("tracking") || null,
                             target_reps: reps ? parseInt(reps, 10) : null,
                             target_note: f.get("target_note") || null,
                         }),
@@ -397,5 +405,7 @@
                 });
             }
         </script>
+        {% include "_exercise_list.html" %}
+        <script src="/static/exercise-picker.js?v=1"></script>
     </body>
 </html>

@@ -28,6 +28,11 @@ pub struct Activity {
     /// the metric definitions change. Never reused for different math.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alg: Option<String>,
+    /// Seconds of this window spent holding still (plank, wall sit, stretch)
+    /// or moving (carry), for exercises tracked by time instead of reps
+    /// (MacroBand ACTIVITY_SCORING §5.5). Additive: old bands omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timed_s: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
@@ -104,6 +109,11 @@ pub enum Command {
         exercise: String,
         #[serde(skip_serializing_if = "Option::is_none", default)]
         category: Option<String>,
+        /// How the band measures the exercise: `reps`, `hold`, `timed` or
+        /// `none`. Omitted means "the category's default" (MacroBand
+        /// ACTIVITY_SCORING §5.3). Additive: older bands ignore it.
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        tracking: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none", default)]
         target_reps: Option<i64>,
     },
@@ -181,6 +191,15 @@ pub fn validate(packet: &FramesPacket, now_ms: i64) -> Result<(), String> {
                 if req != "call" && req != "urgent" {
                     return Err(format!(
                         "frames[{i}].activity.request must be call|urgent"
+                    ));
+                }
+            }
+            if let Some(t) = a.timed_s {
+                // Never more than the window it describes.
+                let max = f.dur as f64 / 1000.0;
+                if !t.is_finite() || !(0.0..=max).contains(&t) {
+                    return Err(format!(
+                        "frames[{i}].activity.timed_s out of range 0-{max}"
                     ));
                 }
             }

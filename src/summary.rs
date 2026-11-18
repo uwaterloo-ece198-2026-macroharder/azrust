@@ -25,6 +25,8 @@ pub struct ParticipantSummary {
     pub avg_hr: Option<f64>,
     pub time_in_zone_s: ZoneTime,
     pub total_reps: i64,
+    /// Hold/carry seconds over the session (band `activity.timed_s`).
+    pub total_timed_s: f64,
     pub avg_quality: QualityAvg,
     pub rpe: RpeInfo,
     pub battery_low: bool,
@@ -136,6 +138,7 @@ fn summarize(
     let mut hrs = Vec::new();
     let mut zone = ZoneTime::default();
     let mut total_reps = 0i64;
+    let mut total_timed_s = 0f64;
     let mut cons = Vec::new();
     let mut rom = Vec::new();
     let mut smooth = Vec::new();
@@ -169,6 +172,9 @@ fn summarize(
         }
         if let Some(r) = d.get("reps").and_then(|v| v.as_i64()) {
             total_reps += r;
+        }
+        if let Some(t) = d.get("timed_s").and_then(|v| v.as_f64()) {
+            total_timed_s += t;
         }
         if let Some(q) = d.get("quality").and_then(crate::quality::Quality::from_json) {
             cons.push(q.consistency);
@@ -208,6 +214,7 @@ fn summarize(
         avg_hr: mean(&hrs),
         time_in_zone_s: zone,
         total_reps,
+        total_timed_s,
         avg_quality: QualityAvg {
             consistency: mean(&cons),
             rom: mean(&rom),
@@ -301,6 +308,18 @@ mod logic_tests {
             dur_ms: 5000,
             data: d,
         }
+    }
+
+    #[test]
+    fn summary_sums_timed_seconds() {
+        let mut a = activity("in", 0, 0.9, None);
+        a.data["timed_s"] = 4.5.into();
+        let mut b = activity("in", 0, 0.9, None);
+        b.data["timed_s"] = 3.0.into();
+        let c = activity("in", 2, 0.9, None); // a rep window carries none
+        let s = summarize(7, "P-1", &[a, b, c], None);
+        assert!((s.total_timed_s - 7.5).abs() < 1e-9, "got {}", s.total_timed_s);
+        assert_eq!(s.total_reps, 2);
     }
 
     #[test]

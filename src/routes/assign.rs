@@ -18,6 +18,7 @@ use crate::state::AppState;
 pub struct AssignBody {
     pub exercise: String,
     pub category: Option<String>,
+    pub tracking: Option<String>,
     pub target_reps: Option<i64>,
     pub target_note: Option<String>,
 }
@@ -33,8 +34,33 @@ pub struct BulkBody {
     pub participant_ids: Vec<i64>,
     pub exercise: String,
     pub category: Option<String>,
+    pub tracking: Option<String>,
     pub target_reps: Option<i64>,
     pub target_note: Option<String>,
+}
+
+/// Tracking modes the band understands (MacroBand ACTIVITY_SCORING §5.3).
+/// Mirrors the CHECK constraint in migrations/05_assignment_tracking.sql.
+pub const TRACKING_MODES: [&str; 4] = ["reps", "hold", "timed", "none"];
+
+/// Trimmed value, or None for missing/blank. HTML forms send "" for an
+/// unselected dropdown; storing that would read as a real category.
+fn clean(v: &Option<String>) -> Option<String> {
+    v.as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// Rejects a tracking mode the band would not understand. None is valid and
+/// means "use the category default".
+fn check_tracking(tracking: &Option<String>) -> Result<(), AppError> {
+    match tracking.as_deref() {
+        Some(t) if !TRACKING_MODES.contains(&t) => Err(AppError::BadRequest(
+            "tracking must be reps, hold, timed or none".to_string(),
+        )),
+        _ => Ok(()),
+    }
 }
 
 fn hx_target(headers: &HeaderMap) -> Option<String> {
@@ -147,6 +173,11 @@ pub async fn assign(
     if b.exercise.trim().is_empty() {
         return Ok(form_err(&headers, AppError::BadRequest("exercise required".to_string())));
     }
+    let category = clean(&b.category);
+    let tracking = clean(&b.tracking);
+    if let Err(e) = check_tracking(&tracking) {
+        return Ok(form_err(&headers, e));
+    }
     let code = match participant_code(&state.pool, pid).await {
         Ok(c) => c,
         Err(e) => return Ok(form_err(&headers, e)),
@@ -158,13 +189,14 @@ pub async fn assign(
     let instructor = _auth.0.user_id;
     sqlx::query(
         "INSERT INTO assignments
-         (session_id, participant_id, exercise, category, target_reps, target_note, assigned_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$7)",
+         (session_id, participant_id, exercise, category, tracking, target_reps, target_note, assigned_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
     )
     .bind(sid)
     .bind(pid)
     .bind(b.exercise.trim())
-    .bind(b.category.clone())
+    .bind(category.clone())
+    .bind(tracking.clone())
     .bind(b.target_reps)
     .bind(b.target_note.clone())
     .bind(instructor)
@@ -175,7 +207,8 @@ pub async fn assign(
     let outcome = if let Some(d) = dev {
         let cmd = WireCommand::SetExercise {
             exercise: b.exercise.trim().to_string(),
-            category: b.category,
+            category,
+            tracking,
             target_reps: b.target_reps,
         };
         Some(state.registry.dispatch(d, cmd).1)
@@ -305,6 +338,11 @@ pub async fn bulk(
             AppError::BadRequest("participant_ids must hold 1-30 entries".to_string()),
         ));
     }
+    let category = clean(&b.category);
+    let tracking = clean(&b.tracking);
+    if let Err(e) = check_tracking(&tracking) {
+        return Ok(form_err(&headers, e));
+    }
     for pid in &b.participant_ids {
         if let Err(e) = participant_code(&state.pool, *pid).await {
             return Ok(form_err(&headers, e));
@@ -318,13 +356,14 @@ pub async fn bulk(
     for pid in &b.participant_ids {
         sqlx::query(
             "INSERT INTO assignments
-             (session_id, participant_id, exercise, category, target_reps, target_note, assigned_by)
-             VALUES ($1,$2,$3,$4,$5,$6,$7)",
+             (session_id, participant_id, exercise, category, tracking, target_reps, target_note, assigned_by)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
         )
         .bind(sid)
         .bind(pid)
         .bind(b.exercise.trim())
-        .bind(b.category.clone())
+        .bind(category.clone())
+        .bind(tracking.clone())
         .bind(b.target_reps)
         .bind(b.target_note.clone())
         .bind(_auth.0.user_id)
@@ -344,7 +383,8 @@ pub async fn bulk(
                 dev,
                 WireCommand::SetExercise {
                     exercise: b.exercise.trim().to_string(),
-                    category: b.category.clone(),
+                    category: category.clone(),
+                    tracking: tracking.clone(),
                     target_reps: b.target_reps,
                 },
             );
