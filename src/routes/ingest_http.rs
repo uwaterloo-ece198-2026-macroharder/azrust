@@ -15,6 +15,63 @@ use axum::Json;
 /// 2MB default first; anything above that still yields a 413 status.)
 pub const MAX_BODY_BYTES: usize = 64 * 1024;
 
+/// Post-ingest live-state folding and HR-zone cue dispatch (shared by HTTP and
+/// WS ingest).
+/// - Skips live updates on duplicate retransmissions (`rows_inserted == 0`)
+///   once the participant is already in `LiveState` (hydrating once after a
+///   fresh server start still works, without re-firing cues).
+/// - Skips both live updates and cues when an offline catch-up batch is older
+///   than the participant's newest folded frame timestamp (`max_ts < prev`).
+/// - Only evaluates over-zone / ease-off cues when `rows_inserted > 0`.
+pub(crate) async fn post_ingest_live_and_cues(
+    state: &AppState,
+    device_id: i64,
+    participant_id: Option<i64>,
+    packet: &FramesPacket,
+    rows_inserted: u64,
+) {
+    let existing = participant_id.and_then(|pid| state.live.get(pid));
+    if rows_inserted == 0 && existing.is_some() {
+        return;
+    }
+    let packet_max_ts = packet.frames.iter().map(|f| f.ts).max();
+    let is_older_catchup = match (
+        existing.as_ref().and_then(|e| e.last_frame_ts),
+        packet_max_ts,
+    ) {
+        (Some(prev), Some(max_ts)) => max_ts < prev,
+        _ => false,
+    };
+    if is_older_catchup {
+        return;
+    }
+    let zone_bounds = if let Some(pid) = participant_id {
+        crate::live::record_packet(&state.pool, &state.live, pid, packet).await
+    } else {
+        None
+    };
+    if rows_inserted == 0 {
+        return;
+    }
+    let latest_zone = packet.frames.iter().rev().find_map(|f| {
+        f.activity
+            .as_ref()
+            .and_then(|a| crate::scorer::effective_activity_zone(a, zone_bounds))
+    });
+    if let Some(kind) =
+        state
+            .registry
+            .evaluate_zone_cue(device_id, latest_zone, std::time::Instant::now())
+    {
+        let _ = state.registry.dispatch(
+            device_id,
+            WireCommand::Cue {
+                kind: kind.to_string(),
+            },
+        );
+    }
+}
+
 pub async fn ingest(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -91,26 +148,14 @@ pub async fn ingest(
     let out = ingest::store_packet(&state.pool, device_id, participant_id, session_id, &packet)
         .await
         .map_err(|e| AppError::Internal(e.to_string()))?;
-    if let Some(pid) = participant_id {
-        crate::live::record_packet(&state.pool, &state.live, pid, &packet).await;
-    }
-    // Over-zone cue pushes immediately, without waiting on the display tick.
-    // When the band has no live WS (BLE-via-app relay case) the dispatch
-    // queues; draining below then piggybacks it plus any earlier queued
-    // assign/zone commands onto this ack so the app can write them to the
-    // BLE `command` characteristic in one round trip (Protocol §5-§6.2).
-    // WS-live bands already got the cue on their socket, so their queue is
-    // empty and `commands` is `[]` (old receivers ignore the field per §1).
-    if packet.frames.iter().any(|f| {
-        f.activity.as_ref().and_then(|a| a.zone.as_deref()) == Some("above")
-    }) {
-        let _ = state.registry.dispatch(
-            device_id,
-            WireCommand::Cue {
-                kind: "over_zone".to_string(),
-            },
-        );
-    }
+    // Live update + over-zone / ease-off cues push immediately, without
+    // waiting on the display tick. When the band has no live WS (BLE-via-app
+    // relay case) the dispatch queues; draining below then piggybacks it plus
+    // any earlier queued assign/zone commands onto this ack so the app can
+    // write them to the BLE `command` characteristic in one round trip
+    // (Protocol §5-§6.2). WS-live bands already got the cue on their socket,
+    // so their queue is empty and `commands` is `[]`.
+    post_ingest_live_and_cues(&state, device_id, participant_id, &packet, out.rows_inserted).await;
     let commands: Vec<serde_json::Value> = state
         .registry
         .take_pending(device_id)

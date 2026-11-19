@@ -108,5 +108,14 @@ pub async fn ack(
     if status == crate::protocol::CommandAckStatus::Ignored {
         tracing::warn!(device_id, cmd_id, "band ignored command via app relay");
     }
+    if let Ok(Some(pid)) = sqlx::query_scalar::<_, i64>(
+        "SELECT participant_id FROM device_links WHERE device_id=$1 AND unlinked_at IS NULL",
+    )
+    .bind(device_id)
+    .fetch_optional(&state.pool)
+    .await
+    {
+        state.live.mark_dirty(pid);
+    }
     Ok(Json(serde_json::json!({"ok": true, "cmd_id": cmd_id})))
 }

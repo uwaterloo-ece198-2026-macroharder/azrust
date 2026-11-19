@@ -31,6 +31,37 @@ pub struct InstructorAuth(pub StaffAuth);
 /// the browser lands on the login form; wrong-role still 403s as JSON.
 pub struct InstructorPageAuth(pub StaffAuth);
 
+/// Staff auth for full-page browser routes (e.g. `/volunteer`, `/volunteer/{id}`).
+/// Browser navigations (`Accept: text/html`) with an expired/missing session
+/// redirect 303 to `/login`; non-HTML API/test clients still get 401 JSON.
+pub struct StaffPageAuth(pub StaffAuth);
+
+impl FromRequestParts<AppState> for StaffPageAuth {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        match StaffAuth::from_request_parts(parts, state).await {
+            Ok(auth) => Ok(Self(auth)),
+            Err(AppError::Unauthorized(msg)) => {
+                let wants_html = parts
+                    .headers
+                    .get(axum::http::header::ACCEPT)
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|a| a.contains("text/html"));
+                if wants_html {
+                    Err((StatusCode::SEE_OTHER, [(LOCATION, "/login")], "").into_response())
+                } else {
+                    Err(AppError::Unauthorized(msg).into_response())
+                }
+            }
+            Err(e) => Err(e.into_response()),
+        }
+    }
+}
+
 impl FromRequestParts<AppState> for InstructorPageAuth {
     type Rejection = Response;
 

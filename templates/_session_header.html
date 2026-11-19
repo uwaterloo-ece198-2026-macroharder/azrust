@@ -3,15 +3,27 @@
      (hx-target="#session-header" hx-swap="outerHTML"), so the response
      must contain exactly this element — never a full page. -->
 <header id="session-header">
-    <div class="sh-info">
-        <span class="block-badge">{{ block }}</span>
-        <span class="sh-meta">
-            <span>Started
-                <time data-started="{{ started_iso }}">{{ started }}</time>
-                · <span id="elapsed">0:00</span> elapsed
+    <div class="sh-top">
+        <div class="sh-info">
+            <div class="sh-title-row">
+                <span class="block-badge">{{ block }}</span>
+                <span id="live-count">{{ live_count }} live</span>
+            </div>
+            <span class="sh-meta">
+                <span>Started
+                    <time data-started="{{ started_iso }}">{{ started }}</time>
+                    · <span id="elapsed">0:00</span>
+                </span>
             </span>
-            <span id="live-count">{{ live_count }} live</span>
-        </span>
+        </div>
+        <form
+            class="sh-end"
+            method="post"
+            action="/sessions/{{ sid }}/end"
+            onsubmit="return confirm('End session?');"
+        >
+            <button class="btn btn-danger btn-sm">End session</button>
+        </form>
     </div>
     <span class="block-buttons segmented" role="group" aria-label="Current block"
         ><button
@@ -55,11 +67,4 @@
             Cool-down
         </button>
     </span>
-    <form
-        method="post"
-        action="/sessions/{{ sid }}/end"
-        onsubmit="return confirm('End session?');"
-    >
-        <button class="btn btn-danger">End session</button>
-    </form>
 </header>

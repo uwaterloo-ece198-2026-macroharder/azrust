@@ -24,6 +24,7 @@
                             <th>In</th>
                             <th>Above</th>
                             <th>Reps</th>
+                            <th>Timed</th>
                             <th>Quality</th>
                             <th>RPE</th>
                             <th>Call</th>
@@ -34,13 +35,14 @@
                     <tbody>
                         {% for p in rows %}
                         <tr>
-                            <td>{{ p.code }}</td>
+                            <td><a href="/participants/{{ p.pid }}">{{ p.code }}</a></td>
                             <td>{{ p.frames }}</td>
                             <td>{{ p.avg_hr }}</td>
                             <td>{{ p.below }}</td>
                             <td>{{ p.in_z }}</td>
                             <td>{{ p.above }}</td>
                             <td>{{ p.reps }}</td>
+                            <td>{{ p.timed }}</td>
                             <td>{{ p.quality }}</td>
                             <td>{{ p.rpe }}</td>
                             <td>{{ p.calls }}</td>

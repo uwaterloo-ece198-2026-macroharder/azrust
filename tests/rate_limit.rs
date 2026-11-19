@@ -44,3 +44,23 @@ fn default_is_20_per_second() {
     }
     assert!(!l.check(1));
 }
+
+#[test]
+fn periodic_eviction_cleans_expired_buckets() {
+    let l = RateLimiter::new(5, Duration::from_secs(1));
+    let t0 = Instant::now();
+    for k in 0..300 {
+        assert!(l.check_at(k, t0));
+    }
+    assert!(l.tracked_keys() >= 250);
+    // Advance past the window and trigger the periodic eviction sweep.
+    let later = t0 + Duration::from_secs(2);
+    for k in 1000..1300 {
+        assert!(l.check_at(k, later));
+    }
+    assert!(
+        l.tracked_keys() <= 300,
+        "expired keys from t0 should have been evicted, got {}",
+        l.tracked_keys()
+    );
+}

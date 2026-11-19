@@ -21,7 +21,10 @@
         </form>
     </div>
     {% endif %}
-    <p class="attention {{ attention_class }}">{{ attention_line }}</p>
+    <p class="attention {{ attention_class }}">
+        {{ attention_line }}
+        {% if is_resting %}<span class="rest-badge">😴 Resting</span>{% endif %}
+    </p>
     <dl class="kv">
         {% for row in rows %}
         <div class="kv-row"><dt>{{ row.label }}</dt><dd>{{ row.value }}</dd></div>

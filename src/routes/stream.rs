@@ -30,7 +30,11 @@ pub async fn stream(
         .map_err(|_| AppError::Internal("stream closed".to_string()))?;
     tokio::spawn(async move {
         loop {
-            match sub.recv().await {
+            let msg = tokio::select! {
+                _ = tx.closed() => break,
+                m = sub.recv() => m,
+            };
+            match msg {
                 // Membership changed (or a lagged gap): full re-render so
                 // newcomers/removals converge without a page refresh.
                 Ok(BroadcastMsg::Snapshot) => {
@@ -61,9 +65,9 @@ pub async fn stream(
                             break;
                         }
                     }
-                    let html = dashboard::render_card_oob(
-                        &dashboard::card_data(&state.pool, &e).await,
-                    );
+                    let d = dashboard::card_data(&state.pool, &e).await;
+                    let ack_note = dashboard::latest_ack_note(&state.pool, &state.registry, participant_id).await;
+                    let html = dashboard::render_card_oob_with_status(&d, ack_note);
                     if tx
                         .send(Ok(Event::default().event("card").data(html)))
                         .is_err()

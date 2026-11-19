@@ -121,6 +121,9 @@ pub enum Command {
     Cue { kind: String },
 }
 
+pub const CUE_OVER_ZONE: &str = "over_zone";
+pub const CUE_EASE_OFF: &str = "ease_off";
+
 /// Server → device/client messages (Protocol §3.2).
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(tag = "type")]
@@ -162,6 +165,9 @@ pub fn validate(packet: &FramesPacket, now_ms: i64) -> Result<(), String> {
         prev_seq = Some(f.seq);
         if !(1000..=60000).contains(&f.dur) {
             return Err(format!("frames[{i}].dur out of range 1000-60000"));
+        }
+        if chrono::DateTime::from_timestamp_millis(f.ts).is_none() {
+            return Err(format!("frames[{i}].ts out of valid timestamp range"));
         }
         if f.ts > now_ms + 60_000 {
             return Err(format!("frames[{i}].ts more than 60s in the future"));

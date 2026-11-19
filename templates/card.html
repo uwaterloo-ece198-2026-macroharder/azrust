@@ -1,15 +1,29 @@
 <div
     id="card-{{ pid }}"
     data-attention="{{ attention_value }}"
+    data-request="{{ request_kind }}"
+    data-zone="{{ zone_key }}"
+    data-resting="{% if is_resting %}true{% else %}false{% endif %}"
+    data-stale="{% if is_stale %}true{% else %}false{% endif %}"
     {% if oob %}hx-swap-oob="true"{% endif %}
     class="card {{ stale_class }}"
 >
     <div class="card-head">
-        <span class="code">{{ code }}</span
-        ><span class="attention-badge">{{ attention_icon }} {{ attention_text }}</span>
+        <div class="card-id">
+            <input type="checkbox" class="bulk-pick" data-pid="{{ pid }}" title="Select for group assign" aria-label="Select {{ code }} for group assign" />
+            <a class="code" href="/participants/{{ pid }}">{{ code }}</a>
+            <span class="battery {{ battery_class }}">{{ battery }}</span>
+        </div>
+        <span class="attention-badge">{{ attention_icon }} {{ attention_text }}</span>
     </div>
-    <div class="hr">{{ hr }} <span>bpm</span></div>
-    <div class="zone {{ zone_class }}">{{ zone_icon }} {{ zone_label }}</div>
+    <div class="hr-row">
+        <div class="hr">{{ hr }} <span>bpm</span></div>
+        <div class="status-pills">
+            <span class="zone {{ zone_class }}">{{ zone_icon }} {{ zone_label }}</span>
+            {% if is_resting %}<span class="rest-badge">😴 Resting</span>{% endif %}
+            <span class="zone-range">{{ zone_range }}</span>
+        </div>
+    </div>
     {% if has_request %}
     <div class="request {{ request_class }}">
         <span>{{ request_banner }}</span>
@@ -27,7 +41,10 @@
         </form>
     </div>
     {% endif %}
-    <div class="detail">{{ detail }}</div>
+    <div class="card-summary">
+        <div class="assign">{{ assign }}</div>
+        <div class="detail">{{ detail }}</div>
+    </div>
     <div class="metrics">
         {% if show_activity %}
         <div class="metric {{ activity_class }}">
@@ -48,21 +65,18 @@
         </div>
         {% endif %}
     </div>
-    <div class="assign">{{ assign }} {{ zone_range }}</div>
-    <div class="battery {{ battery_class }}">{{ battery }}</div>
     <div class="stale-note">{{ stale_note }}</div>
     <div class="ops">
-        <input type="checkbox" class="bulk-pick" data-pid="{{ pid }}" title="Select for group assign" aria-label="Select {{ code }} for group assign" />
-        <a class="btn btn-ghost btn-sm" href="/participants/{{ pid }}">Detail</a
-        ><button
+        <a class="btn btn-ghost btn-sm" href="/participants/{{ pid }}">Detail</a>
+        <button
             class="btn btn-ghost btn-sm"
             type="button"
-            onclick="document.getElementById('zone-form-{{ pid }}').classList.toggle('hidden')"
-        >Zone</button
-        ><button
+            onclick="var z=document.getElementById('zone-form-{{ pid }}'),a=document.getElementById('assign-form-{{ pid }}');if(a)a.classList.add('hidden');z.classList.toggle('hidden');if(z.classList.contains('hidden')&&window.flushDeferredSnapshot)window.flushDeferredSnapshot();"
+        >Zone</button>
+        <button
             class="btn btn-ghost btn-sm"
             type="button"
-            onclick="document.getElementById('assign-form-{{ pid }}').classList.toggle('hidden')"
+            onclick="var a=document.getElementById('assign-form-{{ pid }}'),z=document.getElementById('zone-form-{{ pid }}');if(z)z.classList.add('hidden');a.classList.toggle('hidden');if(!a.classList.contains('hidden')&&window.syncExerciseForm)window.syncExerciseForm(a);if(a.classList.contains('hidden')&&window.flushDeferredSnapshot)window.flushDeferredSnapshot();"
         >Assign</button>
     </div>
     <form
@@ -74,14 +88,19 @@
         hx-target="#card-{{ pid }}"
         hx-swap="outerHTML"
     >
-        <input class="field" name="low_bpm" type="number" aria-label="Low BPM" placeholder="low" required /><input
+        <input class="field" name="low_bpm" type="number" value="{{ zone_low_val }}" aria-label="Low BPM" placeholder="low" required /><input
             class="field"
             name="high_bpm"
             type="number"
+            value="{{ zone_high_val }}"
             aria-label="High BPM"
             placeholder="high"
             required
-        /><button class="btn btn-primary btn-sm">Set</button>
+        /><button class="btn btn-primary btn-sm">Set</button><button
+            class="btn btn-ghost btn-sm"
+            type="button"
+            onclick="this.form.classList.add('hidden');if(window.flushDeferredSnapshot)window.flushDeferredSnapshot();"
+        >Cancel</button>
     </form>
     <form
         id="assign-form-{{ pid }}"
@@ -92,27 +111,37 @@
         hx-target="#card-{{ pid }}"
         hx-swap="outerHTML"
     >
-        <input class="field" name="exercise" list="exercise-list" autocomplete="off" aria-label="Exercise" placeholder="exercise" required /><select
+        <input class="field" name="exercise" value="{{ exercise_val }}" list="exercise-list" autocomplete="off" aria-label="Exercise" placeholder="exercise" required /><select
             class="field"
             name="category"
+            data-current="{{ category_val }}"
             aria-label="Category"
         >{% include "_category_options.html" %}</select><select
             class="field"
             name="tracking"
+            data-current="{{ tracking_val }}"
             aria-label="Tracking"
             title="How the band measures this exercise"
         >{% include "_tracking_options.html" %}</select><input
             class="field"
             name="target_reps"
             type="number"
+            min="1"
+            max="999"
+            value="{{ target_reps_val }}"
             aria-label="Target reps"
             placeholder="reps"
         /><input
             class="field"
             name="target_note"
+            value="{{ target_note_val }}"
             aria-label="Target note"
             placeholder="note"
-        /><button class="btn btn-primary btn-sm">Set</button>
+        /><div class="form-actions"><button class="btn btn-primary btn-sm">Set</button><button
+            class="btn btn-ghost btn-sm"
+            type="button"
+            onclick="this.form.classList.add('hidden');if(window.flushDeferredSnapshot)window.flushDeferredSnapshot();"
+        >Cancel</button></div>
     </form>
     <div class="cmd-status" role="status">{{ cmd_status }}</div>
 </div>

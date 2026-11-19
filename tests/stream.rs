@@ -140,9 +140,9 @@ async fn fresh_participant(pool: &sqlx::PgPool, tag: &str) -> (i64, String) {
     (pid, code)
 }
 
-async fn post_frames(client: &reqwest::Client, addr: SocketAddr, token: &str, zone: &str) {
+async fn post_frames(client: &reqwest::Client, addr: SocketAddr, token: &str, zone: &str, seq: i64) {
     let body = serde_json::json!({"type": "frames", "boot_id": 5150, "frames": [
-        {"seq": 0, "ts": 1790000000000i64, "dur": 5000, "v": 2,
+        {"seq": seq, "ts": 1790000000000i64 + seq * 5000, "dur": 5000, "v": 2,
          "activity": {"hr": 150, "zone": zone, "reps": 0, "intensity": 0.0}}
     ]});
     let res = client
@@ -231,7 +231,7 @@ async fn instructor_gets_snapshot_then_card() {
     let (pid, code) = fresh_participant(&pool, "SNAP1").await;
     let token = linked_device(&pool, "SNAP1", pid).await;
     let client = client();
-    post_frames(&client, addr, &token, "above").await;
+    post_frames(&client, addr, &token, "above", 0).await;
     // let the 50ms tick broadcast before connecting (else snapshot still covers it)
     let cookie = login_cookie(&client, addr, "str-coach-01").await;
     let res = client
@@ -248,7 +248,7 @@ async fn instructor_gets_snapshot_then_card() {
     assert!(snap.1.contains(&code), "code in snapshot");
 
     // new frames -> card event with fresh data
-    post_frames(&client, addr, &token, "in").await;
+    post_frames(&client, addr, &token, "in", 1).await;
     let events = collect_until(&mut stream, "card", Duration::from_secs(5)).await;
     let card = events.iter().find(|(e, _)| e == "card").expect("card");
     assert!(card.1.contains(&format!("card-{pid}")));

@@ -13,7 +13,7 @@
              any static/ JS change. -->
         <script src="{{ crate::assets::chart() }}" defer></script>
         <script src="{{ crate::assets::petite_vue() }}" defer></script>
-        <script src="/static/chart.js?v=5" defer></script>
+        <script src="/static/chart.js?v=7" defer></script>
         <script>
             // Feedback toast: same server contract as grid.html (HX-Trigger
             // `toast` {msg,kind} on success, trigger + OOB #toast with
@@ -71,61 +71,83 @@
     </head>
     <body>
         {% include "_header.html" %}
-        <main class="max-w-3xl mx-auto p-4">
-            <p class="back-link"><a class="btn btn-ghost btn-sm" href="/">← Live grid</a></p>
-            <h1 class="font-mono text-xl">{{ code }}</h1>
-            <p class="subtle">Rest HR {{ rest }} · Max HR {{ max }}</p>
-            {% include "detail_panel.html" %}
-            <!-- Metrics load through htmx so the panel can refresh on its own
-                 without JavaScript of our own: `load` for the first paint,
-                 `every 10s` after the swap brings the same attributes back. -->
-            <section
-                id="metrics"
-                class="card"
-                hx-get="/participants/{{ pid }}/metrics"
-                hx-trigger="load"
-                hx-swap="outerHTML"
-            >
-                <h2 class="mt-0">Session metrics</h2>
-                <p class="text-sm muted">Loading…</p>
-            </section>
+        <main class="max-w-5xl mx-auto px-[12px] py-4">
+            <div class="detail-head">
+                <a class="btn btn-ghost btn-sm" href="/">← Live</a>
+                <div class="detail-head-title">
+                    <h1 class="font-mono">{{ code }}</h1>
+                    <p class="subtle">Rest HR {{ rest }} · Max HR {{ max }}</p>
+                </div>
+                <a class="btn btn-ghost btn-sm detail-loc-link" href="/participants/{{ pid }}/location">Location history</a>
+            </div>
+            <div class="detail-layout">
+                <div class="detail-side">
+                    <!-- Metrics load through htmx so the panel can refresh on its own
+                         without JavaScript of our own: `load` for the first paint,
+                         `every 10s` after the swap brings the same attributes back. -->
+                    <section
+                        id="metrics"
+                        class="card"
+                        hx-get="/participants/{{ pid }}/metrics"
+                        hx-trigger="load"
+                        hx-swap="outerHTML"
+                    >
+                        <h2 class="mt-0">Session metrics</h2>
+                        <p class="text-sm muted">Loading…</p>
+                    </section>
+                    {% include "detail_panel.html" %}
+                </div>
+                <div class="detail-main">
+                    <section class="card">
+                        <div
+                            id="chart-{{ pid }}"
+                            data-pid="{{ pid }}"
+                            v-scope="HistoryChart({ pid: {{ pid }}, cutoff: {{ quality_cutoff }} })"
+                            @vue:mounted="start"
+                            @vue:unmounted="stop"
+                        >
+                            <div class="chart-head">
+                                <h2 class="mt-0 mb-0">History</h2>
+                                <div class="chart-tabs">
+                                    <span class="segmented" role="group" aria-label="History range">
+                                        <button class="btn btn-ghost btn-sm" @click="setTab('session')" :disabled="tab === 'session'">This session</button>
+                                        <button class="btn btn-ghost btn-sm" @click="setTab('all')" :disabled="tab === 'all'">Across sessions</button>
+                                    </span>
+                                    <span v-if="headerCode" class="text-sm muted">{{ "{{ frameCount }}" }} frames</span>
+                                </div>
+                            </div>
+                            <p class="text-sm subtle">
+                                Assigned {{ "{{ assignmentLine }}" }} · Zone {{ "{{ zoneLine }}" }}
+                            </p>
+                            <p v-if="notice" class="text-sm subtle">{{ "{{ notice }}" }}</p>
+                            <h3 class="chart-title">Heart rate</h3>
+                            <p class="chart-caption">
+                                Blue below, green in zone, red above; dashed lines show target zone; purple triangles show RPE.
+                            </p>
+                            <div class="chart-box">
+                                <canvas data-chart="hr" aria-label="Heart rate over time"></canvas>
+                            </div>
+                            <h3 class="chart-title">Movement quality</h3>
+                            <p class="chart-caption">
+                                Form score (0–1) during rep exercises. Amber points below the dashed line need a form check.
+                            </p>
+                            <p v-if="!hasQuality" class="text-sm muted">
+                                No quality scores in this window yet.
+                            </p>
+                            <div class="chart-box chart-box-sm">
+                                <canvas data-chart="quality" aria-label="Movement quality over time"></canvas>
+                            </div>
+                        </div>
+                    </section>
+                </div>
+            </div>
             <!-- Global feedback toast: same contract as the grid (see
                  grid.html). Detail assign/zone posts target #detail-panel;
                  success swaps the panel + fires HX-Trigger `toast`, errors
                  skip the swap and deliver via trigger + OOB #toast. -->
             <div id="toast" class="hidden" aria-live="polite" role="status"></div>
-            <section class="card">
-                <h2 class="mt-0">History</h2>
-                <div
-                    id="chart-{{ pid }}"
-                    data-pid="{{ pid }}"
-                    v-scope="HistoryChart({ pid: {{ pid }}, cutoff: {{ quality_cutoff }} })"
-                    @vue:mounted="start"
-                    @vue:unmounted="stop"
-                >
-                    <div class="chart-tabs">
-                        <span class="segmented" role="group" aria-label="History range">
-                        <button class="btn btn-ghost btn-sm" @click="setTab('session')" :disabled="tab === 'session'">This session</button>
-                        <button class="btn btn-ghost btn-sm" @click="setTab('all')" :disabled="tab === 'all'">Across sessions</button>
-                        </span>
-                        <span v-if="headerCode" class="text-sm muted">{{ "{{ headerCode }}" }} · {{ "{{ frameCount }}" }} frames</span>
-                    </div>
-                    <p class="text-sm subtle">
-                        Assigned {{ "{{ assignmentLine }}" }} · Zone {{ "{{ zoneLine }}" }}
-                    </p>
-                    <p v-if="notice">{{ "{{ notice }}" }}</p>
-                    <div class="chart-box">
-                        <canvas aria-label="Heart rate and quality history"></canvas>
-                    </div>
-                </div>
-                <p>
-                    <a href="/participants/{{ pid }}/location"
-                        >Location history</a
-                    >
-                </p>
-            </section>
         </main>
         {% include "_exercise_list.html" %}
-        <script src="/static/exercise-picker.js?v=1"></script>
+        <script src="/static/exercise-picker.js?v=2"></script>
     </body>
 </html>

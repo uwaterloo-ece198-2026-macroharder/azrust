@@ -14,6 +14,8 @@ pub struct AppState {
     pub live: LiveState,
     pub broadcaster: Broadcaster,
     pub limiter: RateLimiter,
+    /// Stricter rate limiter for login/register endpoints (10 attempts/min per IP+username).
+    pub auth_limiter: RateLimiter,
     /// Fail-closed by default (empty secret rejects); tests use `Verifier::disabled()`.
     pub turnstile: Verifier,
     /// Validated `SECURE_COOKIES` (`None` = auto from `X-Forwarded-Proto`).
@@ -30,6 +32,7 @@ impl AppState {
             live: LiveState::default(),
             broadcaster: Broadcaster::default(),
             limiter: RateLimiter::default(),
+            auth_limiter: RateLimiter::new(10, Duration::from_secs(60)),
             turnstile: Verifier::live(String::new()),
             secure_cookies: None,
         }

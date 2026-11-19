@@ -290,3 +290,23 @@ async fn relay_endpoints_reject_bad_auth() {
         401
     );
 }
+
+#[tokio::test]
+async fn command_ack_alias_records_ack() {
+    let (addr, pool, st) = server().await;
+    let (token, _) = linked(&pool, "ALIAS1").await;
+    let res = http_client()
+        .post(format!("http://{addr}/api/device/command_ack"))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({"type": "command_ack", "cmd_id": 77, "status": "applied"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let dev: i64 = sqlx::query("SELECT id FROM devices WHERE hw_id='TEST-RLY-ALIAS1'")
+        .fetch_one(&pool)
+        .await
+        .map(|r| r.get::<i64, _>("id"))
+        .unwrap();
+    assert_eq!(st.registry.last_ack(dev), Some((77, CommandAckStatus::Applied)));
+}

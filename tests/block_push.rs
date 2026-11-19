@@ -233,6 +233,32 @@ async fn linking_mid_session_queues_current_block() {
         .await
         .map(|r| r.get::<i64, _>("id"))
         .unwrap();
+    // Set an active zone and assignment for this participant BEFORE linking
+    // so a mid-session swap syncs block + zone + exercise (C16).
+    let coach_id: i64 = sqlx::query_scalar("SELECT id FROM users WHERE username='blk-coach-02'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO session_zones (session_id, participant_id, low_bpm, high_bpm, set_by)
+         VALUES ($1,$2,80,130,$3)",
+    )
+    .bind(sid)
+    .bind(pid)
+    .bind(coach_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO assignments (session_id, participant_id, exercise, target_reps, assigned_by)
+         VALUES ($1,$2,'Goblet squats',12,$3)",
+    )
+    .bind(sid)
+    .bind(pid)
+    .bind(coach_id)
+    .execute(&pool)
+    .await
+    .unwrap();
     let res = c
         .post(format!("http://{addr}/admin/participants/{pid}/link"))
         .header("cookie", cookie)
@@ -248,5 +274,15 @@ async fn linking_mid_session_queues_current_block() {
         cmds.iter()
             .any(|c| c["cmd"] == "set_block" && c["block"] == "cardio"),
         "freshly linked band gets the current block, got {cmds:?}"
+    );
+    assert!(
+        cmds.iter()
+            .any(|c| c["cmd"] == "set_zone" && c["low_bpm"] == 80 && c["high_bpm"] == 130),
+        "freshly linked band gets active target zone, got {cmds:?}"
+    );
+    assert!(
+        cmds.iter()
+            .any(|c| c["cmd"] == "set_exercise" && c["exercise"] == "Goblet squats" && c["target_reps"] == 12),
+        "freshly linked band gets active exercise, got {cmds:?}"
     );
 }

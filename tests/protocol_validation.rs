@@ -149,6 +149,13 @@ fn rejects_ts_more_than_60s_in_future() {
 }
 
 #[test]
+fn rejects_ts_out_of_datetime_range() {
+    let mut f = base_frame(41);
+    f.ts = i64::MIN;
+    assert!(validate(&packet(vec![f]), NOW_MS).is_err());
+}
+
+#[test]
 fn rejects_unknown_zone_value() {
     let mut f = base_frame(41);
     f.activity.as_mut().unwrap().zone = Some("hyper".to_string());

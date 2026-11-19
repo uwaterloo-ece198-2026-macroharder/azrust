@@ -153,11 +153,14 @@ async fn records_lists_time_series_with_filters() {
     assert_eq!(v["records"].as_array().unwrap().len(), 4);
     assert_eq!(v["records"][0]["seq"], 0);
     assert_eq!(v["records"][0]["ts"], ts0);
-    // type filter + limit
+    // type filter + limit returns the NEWEST `limit` rows in chronological order (C12)
     let res = c.get(format!("http://{addr}/api/participants/{pa}/records?type=activity&limit=2"))
         .header("cookie", cookie.clone()).send().await.unwrap();
     let v: serde_json::Value = res.json().await.unwrap();
-    assert_eq!(v["records"].as_array().unwrap().len(), 2);
+    let recs = v["records"].as_array().unwrap();
+    assert_eq!(recs.len(), 2);
+    assert_eq!(recs[0]["seq"], 2, "newest-N keeps latest rows: {v}");
+    assert_eq!(recs[1]["seq"], 3, "and returns them chronologically: {v}");
     // unknown participant -> 404
     let res = c.get(format!("http://{addr}/api/participants/999999/records"))
         .header("cookie", cookie).send().await.unwrap();

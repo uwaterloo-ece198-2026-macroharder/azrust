@@ -194,6 +194,10 @@ async fn volunteer_list_ranked_html_without_controls() {
         html.matches("<form").count() == 1 && html.contains("action=\"/logout\""),
         "logout is the only form"
     );
+    assert!(
+        !html.contains("href=\"/admin/participants\"") && !html.contains("href=\"/sessions\""),
+        "volunteer nav hides instructor-only links"
+    );
     let _ = (hi_pid, lo_pid);
 }
 

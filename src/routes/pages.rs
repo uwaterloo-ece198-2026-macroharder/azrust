@@ -49,6 +49,7 @@ pub async fn login_page(State(state): State<AppState>) -> Html<String> {
 #[derive(Template)]
 #[template(path = "grid.html")]
 struct GridTemplate {
+    is_instructor: bool,
     sid: i64,
     /// Short display time ("2026-10-03 05:09"); full precision lives in
     /// `started_iso` for the elapsed-ticker script.
@@ -99,6 +100,7 @@ pub async fn grid(
     let live_count = state.live.snapshot().len();
     Ok(Html(
         GridTemplate {
+            is_instructor: true,
             sid,
             started: started_at.format("%Y-%m-%d %H:%M").to_string(),
             started_iso: started_at.to_rfc3339(),
@@ -114,22 +116,30 @@ pub async fn grid(
 #[derive(Template)]
 #[template(path = "detail.html")]
 struct DetailTemplate {
+    is_instructor: bool,
     pid: i64,
     code: String,
     rest: String,
     max: String,
     assignment: String,
     zone: String,
+    zone_low_val: String,
+    zone_high_val: String,
+    exercise_val: String,
+    category_val: String,
+    tracking_val: String,
+    target_reps_val: String,
+    target_note_val: String,
     /// Quality good/check cutoff (scorer::QUALITY_CHECK_BELOW) for the
     /// petite-vue + Chart.js island (single source of truth, §3.4).
     quality_cutoff: f64,
-    /// Used by the shared detail_panel.html include (empty on first render).
+    /// Used by the shared detail_panel.html include (shows latest ack if any).
     cmd_status: String,
 }
 
 pub async fn detail(
     State(state): State<AppState>,
-    _auth: InstructorAuth,
+    _auth: InstructorPageAuth,
     Path(pid): Path<i64>,
 ) -> Result<Html<String>, AppError> {
     let row: Option<(String, Option<i32>, Option<i32>)> = sqlx::query_as(
@@ -147,9 +157,14 @@ pub async fn detail(
         .get(pid)
         .unwrap_or_else(|| LiveEntry::placeholder(pid, &code));
     let d = dashboard::card_data(&state.pool, &entry).await;
+    let ack_status = dashboard::latest_ack_note(&state.pool, &state.registry, pid)
+        .await
+        .unwrap_or_default()
+        .to_string();
     let opt = |o: Option<i64>| o.map(|v| v.to_string()).unwrap_or_else(|| "—".to_string());
     Ok(Html(
         DetailTemplate {
+            is_instructor: true,
             pid,
             code,
             rest: opt(rest_hr.map(i64::from)),
@@ -159,8 +174,15 @@ pub async fn detail(
                 (Some(lo), Some(hi)) => format!("{lo}–{hi} bpm"),
                 _ => "—".to_string(),
             },
+            zone_low_val: d.zone_low.map(|v| v.to_string()).unwrap_or_default(),
+            zone_high_val: d.zone_high.map(|v| v.to_string()).unwrap_or_default(),
+            exercise_val: d.exercise.unwrap_or_default(),
+            category_val: d.category.unwrap_or_default(),
+            tracking_val: d.tracking.unwrap_or_default(),
+            target_reps_val: d.target_reps.map(|v| v.to_string()).unwrap_or_default(),
+            target_note_val: d.target_note.unwrap_or_default(),
             quality_cutoff: crate::scorer::QUALITY_CHECK_BELOW,
-            cmd_status: String::new(),
+            cmd_status: ack_status,
         }
         .render()
         .map_err(|e| AppError::Internal(e.to_string()))?,
@@ -182,6 +204,7 @@ struct MetricsTemplate {
     has_request: bool,
     request_class: &'static str,
     request_banner: String,
+    is_resting: bool,
     attention_class: &'static str,
     attention_line: String,
     rows: Vec<MetricRow>,
@@ -243,10 +266,15 @@ pub(crate) async fn metrics_html(
         .as_secs();
 
     // Same merged view the scorer sees: the latched request outlives the frame
-    // that carried it, and the resting flag separates rest from idleness.
+    // that carried it, resting separates rest from idleness, and the zone is
+    // derived from session_zones when the band omitted it (C13).
     let mut input = crate::scorer::from_activity(&entry.activity, stale_secs);
     input.request = entry.request.as_deref().or(input.request);
     input.resting = entry.resting.or(input.resting);
+    input.zone = crate::scorer::effective_zone(
+        &entry.activity,
+        d.zone_low.zip(d.zone_high).or(entry.zone_bounds),
+    );
     let attention = crate::scorer::score(&input);
     let reasons = crate::scorer::reasons(&input).join(" · ");
     let attention_class = if attention >= 0.5 {
@@ -281,6 +309,18 @@ pub(crate) async fn metrics_html(
     };
 
     let mut rows = Vec::new();
+    let hr_status = match (d.hr, d.zone.as_deref()) {
+        (Some(hr), Some("below")) => format!("{hr} bpm · below zone"),
+        (Some(hr), Some("in")) => format!("{hr} bpm · in zone"),
+        (Some(hr), Some("above")) => format!("{hr} bpm · above zone"),
+        (Some(hr), _) => format!("{hr} bpm · no zone"),
+        (None, _) if !d.has_motion_or_alg => "— (off-body)".to_string(),
+        (None, _) => "— (signal weak)".to_string(),
+    };
+    rows.push(MetricRow {
+        label: "Heart rate",
+        value: hr_status,
+    });
     if let Some(s) = &summary {
         rows.push(MetricRow {
             label: "Reps this session",
@@ -289,6 +329,12 @@ pub(crate) async fn metrics_html(
                 .clone()
                 .unwrap_or_else(|| s.total_reps.to_string()),
         });
+        if s.total_timed_s > 0.0 {
+            rows.push(MetricRow {
+                label: "Timed (session)",
+                value: dashboard::mmss(s.total_timed_s),
+            });
+        }
         rows.push(MetricRow {
             label: "Time in zone",
             value: dur_s(s.time_in_zone_s.in_zone),
@@ -329,6 +375,12 @@ pub(crate) async fn metrics_html(
             value: s.frames.to_string(),
         });
     }
+    if let Some(t) = d.timed_s {
+        rows.push(MetricRow {
+            label: "Timed (current)",
+            value: dashboard::mmss(t),
+        });
+    }
     rows.push(MetricRow {
         label: "Reps (last window)",
         value: d
@@ -364,6 +416,7 @@ pub(crate) async fn metrics_html(
         has_request: d.request.is_some(),
         request_class,
         request_banner,
+        is_resting: d.resting == Some(true),
         attention_class,
         attention_line,
         rows,
@@ -375,6 +428,7 @@ pub(crate) async fn metrics_html(
 #[derive(Template)]
 #[template(path = "location.html")]
 struct LocationTemplate {
+    is_instructor: bool,
     pid: i64,
     code: String,
     rows: Vec<LocationRow>,
@@ -391,7 +445,7 @@ struct LocationRow {
 /// Location history as a plain table (Dashboard §3.4: no map in v1).
 pub async fn location(
     State(state): State<AppState>,
-    _auth: InstructorAuth,
+    _auth: InstructorPageAuth,
     Path(pid): Path<i64>,
 ) -> Result<Html<String>, AppError> {
     let code: Option<String> =
@@ -446,15 +500,21 @@ pub async fn location(
                 .collect::<Vec<_>>()
         })
         .collect();
-    LocationTemplate { pid, code, rows }
-        .render()
-        .map(Html)
-        .map_err(|e| AppError::Internal(e.to_string()))
+    LocationTemplate {
+        is_instructor: true,
+        pid,
+        code,
+        rows,
+    }
+    .render()
+    .map(Html)
+    .map_err(|e| AppError::Internal(e.to_string()))
 }
 
 #[derive(Template)]
 #[template(path = "sessions.html")]
 struct SessionsTemplate {
+    is_instructor: bool,
     sessions: Vec<SessionRow>,
     /// The still-open session, if any: the start form renders disabled while
     /// set, so the 409 "already open" rejection is unreachable by clicking.
@@ -474,7 +534,7 @@ struct SessionRow {
 
 pub async fn sessions(
     State(state): State<AppState>,
-    _auth: InstructorAuth,
+    _auth: InstructorPageAuth,
 ) -> Result<Html<String>, AppError> {
     let rows: Vec<(i64, chrono::DateTime<chrono::Utc>, Option<chrono::DateTime<chrono::Utc>>, Option<String>, Option<i64>, Option<i64>)> =
         sqlx::query_as(
@@ -495,6 +555,7 @@ pub async fn sessions(
         .map(|r| r.0);
     Ok(Html(
         SessionsTemplate {
+            is_instructor: true,
             open_sid,
             sessions: rows
                 .into_iter()
@@ -522,12 +583,14 @@ pub async fn sessions(
 #[derive(Template)]
 #[template(path = "session.html")]
 struct SessionTemplate {
+    is_instructor: bool,
     sid: i64,
     rows: Vec<SummaryRow>,
     highlights: Vec<String>,
 }
 
 struct SummaryRow {
+    pid: i64,
     code: String,
     frames: usize,
     avg_hr: String,
@@ -535,6 +598,7 @@ struct SummaryRow {
     in_z: i64,
     above: i64,
     reps: i64,
+    timed: String,
     quality: String,
     rpe: String,
     calls: String,
@@ -544,7 +608,7 @@ struct SummaryRow {
 
 pub async fn session_detail(
     State(state): State<AppState>,
-    _auth: InstructorAuth,
+    _auth: InstructorPageAuth,
     Path(sid): Path<i64>,
 ) -> Result<Html<String>, AppError> {
     let sum = crate::summary::session_summary(&state.pool, sid).await?;
@@ -553,7 +617,22 @@ pub async fn session_detail(
         .iter()
         .map(|p| {
             let num = |o: Option<f64>| o.map(|v| format!("{v:.1}")).unwrap_or_else(|| "—".to_string());
+            let mut call_parts = Vec::new();
+            if p.urgents > 0 {
+                call_parts.push(format!("🆘 urgent x{}", p.urgents));
+            }
+            if p.calls > 0 {
+                call_parts.push(format!("📞 call x{}", p.calls));
+            }
+            let calls = if !call_parts.is_empty() {
+                call_parts.join(" · ")
+            } else if p.resting_windows > 0 {
+                "😴 rested".to_string()
+            } else {
+                "—".to_string()
+            };
             SummaryRow {
+                pid: p.participant_id,
                 code: p.code.clone(),
                 frames: p.frames,
                 avg_hr: num(p.avg_hr),
@@ -561,6 +640,11 @@ pub async fn session_detail(
                 in_z: p.time_in_zone_s.in_zone,
                 above: p.time_in_zone_s.above,
                 reps: p.total_reps,
+                timed: if p.total_timed_s > 0.0 {
+                    dashboard::mmss(p.total_timed_s)
+                } else {
+                    "—".to_string()
+                },
                 // Headline aggregate first (same definition as the live
                 // card), then the parts, so a review can be read at a glance
                 // and drilled into without another page.
@@ -581,15 +665,7 @@ pub async fn session_detail(
                     ),
                     (None, _) => "—".to_string(),
                 },
-                calls: if p.urgents > 0 {
-                    format!("🆘 urgent x{}", p.urgents)
-                } else if p.calls > 0 {
-                    format!("📞 call x{}", p.calls)
-                } else if p.resting_windows > 0 {
-                    "😴 rested".to_string()
-                } else {
-                    "—".to_string()
-                },
+                calls,
                 assigned: dashboard::assignment_line(
                     &p.assigned.as_ref().map(|a| a.exercise.clone()),
                     p.assigned.as_ref().and_then(|a| a.target_reps),
@@ -600,6 +676,7 @@ pub async fn session_detail(
         .collect();
     Ok(Html(
         SessionTemplate {
+            is_instructor: true,
             sid,
             rows,
             highlights: crate::summary::advisories(&sum),
@@ -840,6 +917,7 @@ pub async fn set_block(
 #[derive(Template)]
 #[template(path = "admin_participants.html")]
 struct AdminParticipantsTemplate {
+    is_instructor: bool,
     rows: Vec<AdminParticipantRow>,
     archived: Vec<ArchivedParticipantRow>,
 }
@@ -875,24 +953,27 @@ fn participant_row_html(
     let oob_attr = oob
         .map(|t| format!(" hx-swap-oob=\"{t}\""))
         .unwrap_or_default();
+    let esc_code = dashboard::html_escape(code);
     let unlink = linked
         .then(|| {
             format!(
                 "<form method=\"post\" action=\"/admin/participants/{id}/unlink\" \
-                 hx-post=\"/admin/participants/{id}/unlink\" hx-target=\"closest tr\" hx-swap=\"outerHTML\">\
+                 hx-post=\"/admin/participants/{id}/unlink\" hx-confirm=\"Unlink band from {esc_code}?\" \
+                 hx-target=\"closest tr\" hx-swap=\"outerHTML\">\
                  <button class=\"btn btn-ghost btn-sm\">Unlink</button></form>"
             )
         })
         .unwrap_or_default();
     format!(
-        "<tr{oob_attr}><td>{code}</td><td>{rest}</td><td>{max}</td><td>{device}</td><td>\
+        "<tr{oob_attr}><td>{esc_code}</td><td>{rest}</td><td>{max}</td><td>{device}</td><td>\
          <button class=\"btn btn-ghost btn-sm\" type=\"button\" \
          onclick=\"document.getElementById('edit-p-{id}').classList.toggle('hidden')\">Edit</button>\
          <button class=\"btn btn-ghost btn-sm\" type=\"button\" \
          onclick=\"document.getElementById('link-p-{id}').classList.toggle('hidden')\">Link</button>\
          {unlink}\
          <form method=\"post\" action=\"/admin/participants/{id}/archive\" \
-         hx-post=\"/admin/participants/{id}/archive\" hx-target=\"closest tr\" hx-swap=\"outerHTML\">\
+         hx-post=\"/admin/participants/{id}/archive\" hx-confirm=\"Archive {esc_code}?\" \
+         hx-target=\"closest tr\" hx-swap=\"outerHTML\">\
          <button class=\"btn btn-ghost btn-sm\">Archive</button></form>\
          <form id=\"edit-p-{id}\" class=\"hidden\" method=\"post\" action=\"/admin/participants/{id}/update\" \
          hx-post=\"/admin/participants/{id}/update\" hx-target=\"closest tr\" hx-swap=\"outerHTML\">\
@@ -905,16 +986,38 @@ fn participant_row_html(
          <input class=\"field\" name=\"device_token\" placeholder=\"device token\" aria-label=\"Device token\"/>\
          <button class=\"btn btn-primary btn-sm\">Link</button></form>\
          </td></tr>",
-        code = dashboard::html_escape(code),
         rest = dashboard::html_escape(rest),
         max = dashboard::html_escape(max),
         device = dashboard::html_escape(device),
     )
 }
 
+/// Archived-participant row: Restore only (appended OOB on archive).
+fn archived_participant_row_html(
+    id: i64,
+    code: &str,
+    rest: &str,
+    max: &str,
+    oob: Option<&str>,
+) -> String {
+    let oob_attr = oob
+        .map(|t| format!(" hx-swap-oob=\"{t}\""))
+        .unwrap_or_default();
+    format!(
+        "<tr{oob_attr}><td>{code}</td><td>{rest}</td><td>{max}</td><td>\
+         <form method=\"post\" action=\"/admin/participants/{id}/unarchive\" \
+         hx-post=\"/admin/participants/{id}/unarchive\" hx-target=\"closest tr\" hx-swap=\"outerHTML\">\
+         <button class=\"btn btn-ghost btn-sm\">Restore</button></form>\
+         </td></tr>",
+        code = dashboard::html_escape(code),
+        rest = dashboard::html_escape(rest),
+        max = dashboard::html_escape(max),
+    )
+}
+
 pub async fn admin_participants(
     State(state): State<AppState>,
-    _auth: InstructorAuth,
+    _auth: InstructorPageAuth,
 ) -> Result<Html<String>, AppError> {
     let rows: Vec<(i64, String, Option<i32>, Option<i32>, Option<String>)> = sqlx::query_as(
         "SELECT p.id, p.code, p.rest_hr, p.max_hr, d.hw_id FROM participants p
@@ -935,6 +1038,7 @@ pub async fn admin_participants(
     let opt = |o: Option<i32>| o.map(|v| v.to_string()).unwrap_or_else(|| "—".to_string());
     Ok(Html(
         AdminParticipantsTemplate {
+            is_instructor: true,
             rows: rows
                 .into_iter()
                 .map(|(id, code, rest, max, device)| AdminParticipantRow {
@@ -1007,26 +1111,28 @@ pub async fn admin_create_participant(
     .await;
     match r {
         Ok(id) if headers.contains_key("hx-request") => {
-            tracing::info!(code = %f.code.trim(), id, by = %_auth.0.username, "participant created");
-            Ok(Html(participant_row_html(
+            let code = f.code.trim();
+            tracing::info!(code = %code, id, by = %_auth.0.username, "participant created");
+            let resp = Html(participant_row_html(
                 id,
-                f.code.trim(),
+                code,
                 &rest_txt,
                 &max_txt,
                 "—",
                 false,
                 None,
             ))
-            .into_response())
+            .into_response();
+            Ok(with_success_toast(resp, &headers, &format!("Created {code}")))
         }
         Ok(_) => {
             tracing::info!(code = %f.code.trim(), by = %_auth.0.username, "participant created");
             Ok((
-            StatusCode::SEE_OTHER,
-            [("location", "/admin/participants")],
-            "",
-        )
-            .into_response())
+                StatusCode::SEE_OTHER,
+                [("location", "/admin/participants")],
+                "",
+            )
+                .into_response())
         }
         Err(e) if is_unique_violation(&e) => {
             tracing::warn!(code = %f.code.trim(), by = %_auth.0.username, "admin_create_participant rejected: code_taken");
@@ -1036,27 +1142,39 @@ pub async fn admin_create_participant(
     }
 }
 
-/// Archive a participant (soft delete). htmx swap removes the row; plain
-/// posts redirect back to the list.
+/// Archive a participant (soft delete). htmx moves the row to `#p-archived`
+/// via OOB + fires a success toast; plain posts redirect back to the list.
 pub async fn admin_archive_participant(
     State(state): State<AppState>,
     _auth: InstructorAuth,
     headers: HeaderMap,
     Path(pid): Path<i64>,
 ) -> Result<Response, AppError> {
-    let n = sqlx::query("UPDATE participants SET archived_at = now() WHERE id = $1 AND archived_at IS NULL")
-        .bind(pid)
-        .execute(&state.pool)
-        .await
-        .map_err(|e| AppError::Internal(e.to_string()))?
-        .rows_affected();
-    if n == 0 {
+    let row: Option<(String, Option<i32>, Option<i32>)> = sqlx::query_as(
+        "UPDATE participants SET archived_at = now()
+         WHERE id = $1 AND archived_at IS NULL
+         RETURNING code, rest_hr, max_hr",
+    )
+    .bind(pid)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?;
+    let Some((code, rest_hr, max_hr)) = row else {
         tracing::warn!(pid, by = %_auth.0.username, "archive rejected: unknown_participant");
         return Ok(form_err(&headers, AppError::NotFound("unknown participant".to_string())));
-    }
-    tracing::info!(pid, by = %_auth.0.username, "participant archived");
+    };
+    tracing::info!(pid, code = %code, by = %_auth.0.username, "participant archived");
     if headers.contains_key("hx-request") {
-        return Ok(Html(String::new()).into_response());
+        let txt = |o: Option<i32>| o.map(|v| v.to_string()).unwrap_or_else(|| "—".to_string());
+        let body = archived_participant_row_html(
+            pid,
+            &code,
+            &txt(rest_hr),
+            &txt(max_hr),
+            Some("beforeend:#p-archived"),
+        );
+        let resp = (StatusCode::OK, Html(body)).into_response();
+        return Ok(with_success_toast(resp, &headers, &format!("Archived {code}")));
     }
     Ok((StatusCode::SEE_OTHER, [("location", "/admin/participants")], "").into_response())
 }
@@ -1219,7 +1337,7 @@ pub async fn admin_link_participant(
     if let Err(e) = super::admin::insert_link(&state.pool, device_id, pid).await {
         return Ok(form_err(&headers, e));
     }
-    super::admin::queue_current_block(&state.pool, &state.registry, device_id).await;
+    super::admin::queue_current_block(&state.pool, &state.registry, device_id, pid).await;
     let txt = |o: Option<i32>| o.map(|v| v.to_string()).unwrap_or_else(|| "—".to_string());
     tracing::info!(by = %_auth.0.username, device_id, pid, "admin linked device (fragment)");
     if !is_htmx(&headers) {
@@ -1279,6 +1397,7 @@ pub async fn admin_unlink_participant(
 #[derive(Template)]
 #[template(path = "admin_devices.html")]
 struct AdminDevicesTemplate {
+    is_instructor: bool,
     rows: Vec<AdminDeviceRow>,
     retired: Vec<RetiredDeviceRow>,
 }
@@ -1301,27 +1420,31 @@ fn device_row_html(id: i64, hw: &str, linked: &str, is_linked: bool, oob: Option
     let oob_attr = oob
         .map(|t| format!(" hx-swap-oob=\"{t}\""))
         .unwrap_or_default();
+    let esc_hw = dashboard::html_escape(hw);
     let unlink = is_linked
         .then(|| {
             format!(
                 "<form method=\"post\" action=\"/admin/devices/{id}/unlink\" \
-                 hx-post=\"/admin/devices/{id}/unlink\" hx-target=\"closest tr\" hx-swap=\"outerHTML\">\
+                 hx-post=\"/admin/devices/{id}/unlink\" hx-confirm=\"Unlink {esc_hw}?\" \
+                 hx-target=\"closest tr\" hx-swap=\"outerHTML\">\
                  <button class=\"btn btn-ghost btn-sm\">Unlink</button></form>"
             )
         })
         .unwrap_or_default();
     format!(
-        "<tr{oob_attr}><td>{hw}</td><td>{linked}</td><td>\
+        "<tr{oob_attr}><td>{esc_hw}</td><td>{linked}</td><td>\
          {unlink}\
          <form method=\"post\" action=\"/admin/devices/{id}/retire\" \
-         hx-post=\"/admin/devices/{id}/retire\" hx-target=\"closest tr\" hx-swap=\"outerHTML\">\
+         hx-post=\"/admin/devices/{id}/retire\" hx-confirm=\"Retire {esc_hw}? It will stop authenticating immediately.\" \
+         hx-target=\"closest tr\" hx-swap=\"outerHTML\">\
          <button class=\"btn btn-ghost btn-sm\">Retire</button></form>\
-         <form method=\"post\" action=\"/admin/devices/{id}/rotate\" \
+         <button class=\"btn btn-ghost btn-sm\" type=\"button\" \
+         onclick=\"document.getElementById('rotate-d-{id}').classList.toggle('hidden')\">Rotate</button>\
+         <form id=\"rotate-d-{id}\" class=\"hidden\" method=\"post\" action=\"/admin/devices/{id}/rotate\" \
          hx-post=\"/admin/devices/{id}/rotate\" hx-target=\"closest tr\" hx-swap=\"outerHTML\">\
          <input class=\"field\" name=\"token\" placeholder=\"new token\" aria-label=\"New device token\" required/>\
-         <button class=\"btn btn-ghost btn-sm\">Rotate token</button></form>\
+         <button class=\"btn btn-primary btn-sm\">Rotate token</button></form>\
          </td></tr>",
-        hw = dashboard::html_escape(hw),
         linked = dashboard::html_escape(linked),
     )
 }
@@ -1343,7 +1466,7 @@ fn retired_device_row_html(id: i64, hw: &str, oob: Option<&str>) -> String {
 
 pub async fn admin_devices(
     State(state): State<AppState>,
-    _auth: InstructorAuth,
+    _auth: InstructorPageAuth,
 ) -> Result<Html<String>, AppError> {
     let rows: Vec<(i64, String, Option<String>)> = sqlx::query_as(
         "SELECT d.id, d.hw_id, p.code FROM devices d
@@ -1362,6 +1485,7 @@ pub async fn admin_devices(
     .map_err(|e| AppError::Internal(e.to_string()))?;
     Ok(Html(
         AdminDevicesTemplate {
+            is_instructor: true,
             rows: rows
                 .into_iter()
                 .map(|(id, hw, linked)| AdminDeviceRow {
@@ -1404,24 +1528,26 @@ pub async fn admin_create_device(
         .await;
     match r {
         Ok(_) if headers.contains_key("hx-request") => {
-            tracing::info!(hw_id = %f.hw_id.trim(), by = %_auth.0.username, "device registered");
+            let hw = f.hw_id.trim();
+            tracing::info!(hw_id = %hw, by = %_auth.0.username, "device registered");
             let id: i64 = sqlx::query_scalar("SELECT id FROM devices WHERE hw_id = $1")
-                .bind(f.hw_id.trim())
+                .bind(hw)
                 .fetch_one(&state.pool)
                 .await
                 .map_err(|e| AppError::Internal(e.to_string()))?;
-            Ok(Html(format!(
+            let resp = Html(format!(
                 "{}{}",
-                device_row_html(id, f.hw_id.trim(), "—", false, None),
+                device_row_html(id, hw, "—", false, None),
                 format!(
                     "<div id=\"token-banner\" hx-swap-oob=\"true\" class=\"advisory\">\
                      Token for {} (shown once — copy it now): <code>{}</code>\
-                     <button type=\"button\" class=\"btn btn-ghost btn-sm\" onclick=\"document.getElementById('token-banner').remove()\" aria-label=\"Dismiss\">Dismiss</button></div>",
-                    dashboard::html_escape(f.hw_id.trim()),
+                     <button type=\"button\" class=\"btn btn-ghost btn-sm\" onclick=\"var b=document.getElementById('token-banner');b.innerHTML='';b.className='hidden';\" aria-label=\"Dismiss\">Dismiss</button></div>",
+                    dashboard::html_escape(hw),
                     dashboard::html_escape(&f.token),
                 ),
             ))
-            .into_response())
+            .into_response();
+            Ok(with_success_toast(resp, &headers, &format!("Registered {hw}")))
         }
         Ok(_) => {
             tracing::info!(hw_id = %f.hw_id.trim(), by = %_auth.0.username, "device registered");
@@ -1618,7 +1744,7 @@ pub async fn admin_rotate_token(
         Html(format!(
             "<div id=\"token-banner\" hx-swap-oob=\"true\" class=\"advisory\">\
              New token for {} (shown once — copy it now): <code>{}</code>\
-             <button type=\"button\" class=\"btn btn-ghost btn-sm\" onclick=\"document.getElementById('token-banner').remove()\" aria-label=\"Dismiss\">Dismiss</button></div>{}",
+             <button type=\"button\" class=\"btn btn-ghost btn-sm\" onclick=\"var b=document.getElementById('token-banner');b.innerHTML='';b.className='hidden';\" aria-label=\"Dismiss\">Dismiss</button></div>{}",
             dashboard::html_escape(&hw),
             dashboard::html_escape(&f.token),
             super::htmx::toast_oob(&toast, "success"),
@@ -1630,6 +1756,7 @@ pub async fn admin_rotate_token(
 #[derive(Template)]
 #[template(path = "admin_staff.html")]
 struct AdminStaffTemplate {
+    is_instructor: bool,
     rows: Vec<AdminStaffRow>,
 }
 
@@ -1640,7 +1767,7 @@ struct AdminStaffRow {
 
 pub async fn admin_staff(
     State(state): State<AppState>,
-    _auth: InstructorAuth,
+    _auth: InstructorPageAuth,
 ) -> Result<Html<String>, AppError> {
     let rows: Vec<(String, String)> =
         sqlx::query_as("SELECT username, role FROM users WHERE role <> 'participant' ORDER BY username")
@@ -1649,6 +1776,7 @@ pub async fn admin_staff(
             .map_err(|e| AppError::Internal(e.to_string()))?;
     Ok(Html(
         AdminStaffTemplate {
+            is_instructor: true,
             rows: rows
                 .into_iter()
                 .map(|(username, role)| AdminStaffRow { username, role })
@@ -1693,13 +1821,15 @@ pub async fn admin_create_staff(
     .await;
     match r {
         Ok(_) if headers.contains_key("hx-request") => {
-            tracing::info!(username = %f.username.trim(), role = %f.role, by = %_auth.0.username, "staff created");
-            Ok(Html(format!(
+            let uname = f.username.trim();
+            tracing::info!(username = %uname, role = %f.role, by = %_auth.0.username, "staff created");
+            let resp = Html(format!(
                 "<tr><td>{}</td><td>{}</td></tr>",
-            dashboard::html_escape(f.username.trim()),
-            dashboard::html_escape(&f.role),
-        ))
-        .into_response())
+                dashboard::html_escape(uname),
+                dashboard::html_escape(&f.role),
+            ))
+            .into_response();
+            Ok(with_success_toast(resp, &headers, &format!("Created {uname}")))
         }
         Ok(_) => {
             tracing::info!(username = %f.username.trim(), role = %f.role, by = %_auth.0.username, "staff created");

@@ -1,9 +1,29 @@
 <section id="detail-panel" class="card">
-    <h2 class="mt-0">Current assignment</h2>
-    <p>{{ assignment }}</p>
-    <h2>Target zone</h2>
-    <p>{{ zone }}</p>
+    <div class="detail-summary-grid">
+        <div class="detail-summary-item">
+            <span class="detail-summary-label">Current assignment</span>
+            <p class="detail-summary-val">{{ assignment }}</p>
+        </div>
+        <div class="detail-summary-item">
+            <span class="detail-summary-label">Target zone</span>
+            <p class="detail-summary-val">{{ zone }}</p>
+        </div>
+    </div>
+    <div class="detail-actions">
+        <button
+            type="button"
+            class="btn btn-ghost btn-sm"
+            onclick="var z=document.getElementById('detail-zone-form'),a=document.getElementById('detail-assign-form');if(a)a.classList.add('hidden');z.classList.toggle('hidden');"
+        >Edit zone</button>
+        <button
+            type="button"
+            class="btn btn-ghost btn-sm"
+            onclick="var a=document.getElementById('detail-assign-form'),z=document.getElementById('detail-zone-form');if(z)z.classList.add('hidden');a.classList.toggle('hidden');if(!a.classList.contains('hidden')&&window.syncExerciseForm)window.syncExerciseForm(a);"
+        >Change exercise</button>
+    </div>
     <form
+        id="detail-zone-form"
+        class="detail-edit-form hidden"
         method="post"
         action="/participants/{{ pid }}/zone"
         hx-post="/participants/{{ pid }}/zone"
@@ -14,6 +34,7 @@
             class="field"
             name="low_bpm"
             type="number"
+            value="{{ zone_low_val }}"
             placeholder="low"
             aria-label="Low BPM"
             required
@@ -21,39 +42,54 @@
             class="field"
             name="high_bpm"
             type="number"
+            value="{{ zone_high_val }}"
             placeholder="high"
             aria-label="High BPM"
             required
-        /><button class="btn btn-primary">Set zone</button>
+        /><div class="form-actions">
+            <button class="btn btn-primary btn-sm">Set zone</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="this.form.classList.add('hidden');">Cancel</button>
+        </div>
     </form>
     <form
+        id="detail-assign-form"
+        class="detail-edit-form hidden"
         method="post"
         action="/participants/{{ pid }}/assign"
         hx-post="/participants/{{ pid }}/assign"
         hx-target="#detail-panel"
         hx-swap="outerHTML"
     >
-        <input class="field" name="exercise" list="exercise-list" autocomplete="off" placeholder="exercise" aria-label="Exercise" required /><select
+        <input class="field" name="exercise" value="{{ exercise_val }}" list="exercise-list" autocomplete="off" placeholder="exercise" aria-label="Exercise" required /><select
             class="field"
             name="category"
+            data-current="{{ category_val }}"
             aria-label="Category"
         >{% include "_category_options.html" %}</select><select
             class="field"
             name="tracking"
+            data-current="{{ tracking_val }}"
             aria-label="Tracking"
             title="How the band measures this exercise"
         >{% include "_tracking_options.html" %}</select><input
             class="field"
             name="target_reps"
             type="number"
+            min="1"
+            max="999"
+            value="{{ target_reps_val }}"
             placeholder="reps"
             aria-label="Target reps"
         /><input
             class="field"
             name="target_note"
+            value="{{ target_note_val }}"
             placeholder="note"
             aria-label="Target note"
-        /><button class="btn btn-primary">Assign</button>
+        /><div class="form-actions">
+            <button class="btn btn-primary btn-sm">Assign</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="this.form.classList.add('hidden');">Cancel</button>
+        </div>
     </form>
     <div class="cmd-status" role="status">{{ cmd_status }}</div>
 </section>
