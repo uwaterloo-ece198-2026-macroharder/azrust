@@ -6,7 +6,7 @@ use axum::response::sse::{Event, KeepAlive, KeepAliveStream, Sse};
 use axum::response::Html;
 use tokio_stream::wrappers::UnboundedReceiverStream;
 
-use crate::auth::guard::StaffAuth;
+use crate::auth::guard::{StaffAuth, StaffPageAuth};
 use crate::dashboard;
 use crate::error::AppError;
 use crate::state::AppState;
@@ -15,12 +15,14 @@ use askama::Template;
 #[derive(Template)]
 #[template(path = "volunteer.html")]
 struct VolunteerTemplate {
+    is_instructor: bool,
     list: String,
 }
 
 #[derive(Template)]
 #[template(path = "volunteer_detail.html")]
 struct VolunteerDetailTemplate {
+    is_instructor: bool,
     code: String,
     assignment: String,
     reasons: String,
@@ -32,20 +34,23 @@ struct VolunteerDetailTemplate {
 /// Links only — no forms, no write controls; enforcement is server-side.
 pub async fn list(
     State(state): State<AppState>,
-    _auth: StaffAuth,
+    auth: StaffPageAuth,
 ) -> Result<Html<String>, AppError> {
     let entries = dashboard::ranked_list(&state.pool, &state.live).await;
     let list = dashboard::render_vol_list(&entries);
-    VolunteerTemplate { list }
-        .render()
-        .map(Html)
-        .map_err(|e| AppError::Internal(e.to_string()))
+    VolunteerTemplate {
+        is_instructor: auth.0.role == "instructor",
+        list,
+    }
+    .render()
+    .map(Html)
+    .map_err(|e| AppError::Internal(e.to_string()))
 }
 
 /// Volunteer tap-through: code, assignment, and flag reason only.
 pub async fn detail(
     State(state): State<AppState>,
-    _auth: StaffAuth,
+    auth: StaffPageAuth,
     Path(pid): Path<i64>,
 ) -> Result<Html<String>, AppError> {
     let entries = dashboard::ranked_list(&state.pool, &state.live).await;
@@ -57,6 +62,7 @@ pub async fn detail(
                 e.reasons.join(" · ")
             };
             VolunteerDetailTemplate {
+                is_instructor: auth.0.role == "instructor",
                 code: e.code.clone(),
                 assignment: e.assignment.clone(),
                 reasons,
@@ -94,7 +100,11 @@ pub async fn stream(
             )
         };
         loop {
-            match sub.recv().await {
+            let msg = tokio::select! {
+                _ = tx.closed() => break,
+                m = sub.recv() => m,
+            };
+            match msg {
                 Ok(_) => {
                     // coalesce bursts to a single re-render
                     while sub.try_recv().is_ok() {}

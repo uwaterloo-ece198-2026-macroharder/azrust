@@ -111,6 +111,7 @@ fn from_protocol_validation_failure_produces_invalid_frame_422() {
                 resting: None,
                 request: None,
                 alg: None,
+                timed_s: None,
                 quality: Some(Quality {
                     consistency: 0.88,
                     rom: 0.72,

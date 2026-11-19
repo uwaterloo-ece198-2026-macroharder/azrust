@@ -91,6 +91,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/ingest", post(ingest_http::ingest))
         .route("/api/device/commands", get(relay::commands))
         .route("/api/device/ack", post(relay::ack))
+        .route("/api/device/command_ack", post(relay::ack))
         .route("/ws/device", get(device_ws::device_ws))
         .route("/login", post(auth::login))
         .route("/logout", post(auth::logout))

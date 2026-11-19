@@ -1,8 +1,10 @@
+use std::collections::HashSet;
+
 use askama::Template;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
-use serde::Deserialize;
+use serde::{de, Deserialize, Deserializer};
 
 use super::extract::FragmentBody;
 use super::htmx::{form_err, is_htmx, with_success_toast};
@@ -14,10 +16,72 @@ use crate::live::LiveEntry;
 use crate::protocol::Command as WireCommand;
 use crate::state::AppState;
 
+/// Accepts JSON integer/null AND HTML form string (`""` -> `None`, `"15"` -> `Some(15)`).
+/// Without this, submitting an HTML assign form with `target_reps` left blank
+/// sends `target_reps=` which `serde_urlencoded` fails to parse as `Option<i64>`.
+fn de_opt_i64<'de, D>(deserializer: D) -> Result<Option<i64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct OptI64Visitor;
+    impl<'de> de::Visitor<'de> for OptI64Visitor {
+        type Value = Option<i64>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("an optional integer or blank string")
+        }
+
+        fn visit_none<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_some<D2>(self, d: D2) -> Result<Self::Value, D2::Error>
+        where
+            D2: Deserializer<'de>,
+        {
+            d.deserialize_any(self)
+        }
+
+        fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+            Ok(Some(v))
+        }
+
+        fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E>
+        where
+            E: de::Error,
+        {
+            i64::try_from(v)
+                .map(Some)
+                .map_err(|_| E::custom("integer out of range"))
+        }
+
+        fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
+        where
+            E: de::Error,
+        {
+            let s = v.trim();
+            if s.is_empty() {
+                Ok(None)
+            } else {
+                s.parse::<i64>()
+                    .map(Some)
+                    .map_err(|_| E::custom("target_reps must be an integer"))
+            }
+        }
+    }
+    deserializer.deserialize_option(OptI64Visitor)
+}
+
 #[derive(Deserialize)]
 pub struct AssignBody {
     pub exercise: String,
     pub category: Option<String>,
+    pub tracking: Option<String>,
+    #[serde(default, deserialize_with = "de_opt_i64")]
     pub target_reps: Option<i64>,
     pub target_note: Option<String>,
 }
@@ -33,8 +97,46 @@ pub struct BulkBody {
     pub participant_ids: Vec<i64>,
     pub exercise: String,
     pub category: Option<String>,
+    pub tracking: Option<String>,
+    #[serde(default, deserialize_with = "de_opt_i64")]
     pub target_reps: Option<i64>,
     pub target_note: Option<String>,
+}
+
+/// Tracking modes the band understands (MacroBand ACTIVITY_SCORING §5.3).
+/// Mirrors the CHECK constraint in migrations/05_assignment_tracking.sql.
+pub const TRACKING_MODES: [&str; 4] = ["reps", "hold", "timed", "none"];
+
+/// Trimmed value, or None for missing/blank. HTML forms send "" for an
+/// unselected dropdown; storing that would read as a real category.
+fn clean(v: &Option<String>) -> Option<String> {
+    v.as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// Rejects a tracking mode the band would not understand. None is valid and
+/// means "use the category default".
+fn check_tracking(tracking: &Option<String>) -> Result<(), AppError> {
+    match tracking.as_deref() {
+        Some(t) if !TRACKING_MODES.contains(&t) => Err(AppError::BadRequest(
+            "tracking must be reps, hold, timed or none".to_string(),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Validate optional `target_reps` range (1..=999).
+fn check_target_reps(target_reps: Option<i64>) -> Result<(), AppError> {
+    if let Some(n) = target_reps {
+        if !(1..=999).contains(&n) {
+            return Err(AppError::BadRequest(
+                "target_reps must be between 1 and 999".to_string(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn hx_target(headers: &HeaderMap) -> Option<String> {
@@ -78,6 +180,13 @@ struct DetailPanelTemplate {
     pid: i64,
     assignment: String,
     zone: String,
+    zone_low_val: String,
+    zone_high_val: String,
+    exercise_val: String,
+    category_val: String,
+    tracking_val: String,
+    target_reps_val: String,
+    target_note_val: String,
     cmd_status: String,
 }
 
@@ -118,6 +227,13 @@ async fn response_target(
                 (Some(lo), Some(hi)) => format!("{lo}–{hi} bpm"),
                 _ => "—".to_string(),
             },
+            zone_low_val: d.zone_low.map(|v| v.to_string()).unwrap_or_default(),
+            zone_high_val: d.zone_high.map(|v| v.to_string()).unwrap_or_default(),
+            exercise_val: d.exercise.unwrap_or_default(),
+            category_val: d.category.unwrap_or_default(),
+            tracking_val: d.tracking.unwrap_or_default(),
+            target_reps_val: d.target_reps.map(|v| v.to_string()).unwrap_or_default(),
+            target_note_val: d.target_note.unwrap_or_default(),
             cmd_status: status.clone(),
         }
         .render()
@@ -147,6 +263,15 @@ pub async fn assign(
     if b.exercise.trim().is_empty() {
         return Ok(form_err(&headers, AppError::BadRequest("exercise required".to_string())));
     }
+    let category = clean(&b.category);
+    let tracking = clean(&b.tracking);
+    let target_note = clean(&b.target_note);
+    if let Err(e) = check_tracking(&tracking) {
+        return Ok(form_err(&headers, e));
+    }
+    if let Err(e) = check_target_reps(b.target_reps) {
+        return Ok(form_err(&headers, e));
+    }
     let code = match participant_code(&state.pool, pid).await {
         Ok(c) => c,
         Err(e) => return Ok(form_err(&headers, e)),
@@ -158,24 +283,28 @@ pub async fn assign(
     let instructor = _auth.0.user_id;
     sqlx::query(
         "INSERT INTO assignments
-         (session_id, participant_id, exercise, category, target_reps, target_note, assigned_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$7)",
+         (session_id, participant_id, exercise, category, tracking, target_reps, target_note, assigned_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
     )
     .bind(sid)
     .bind(pid)
     .bind(b.exercise.trim())
-    .bind(b.category.clone())
+    .bind(category.clone())
+    .bind(tracking.clone())
     .bind(b.target_reps)
-    .bind(b.target_note.clone())
+    .bind(target_note)
     .bind(instructor)
     .execute(&state.pool)
     .await
     .map_err(|e| AppError::Internal(e.to_string()))?;
+    // Reset cumulative assignment reps and notify other open SSE grids immediately.
+    state.live.reset_assignment_reps(pid);
     let dev = linked_device(&state.pool, pid).await?;
     let outcome = if let Some(d) = dev {
         let cmd = WireCommand::SetExercise {
             exercise: b.exercise.trim().to_string(),
-            category: b.category,
+            category,
+            tracking,
             target_reps: b.target_reps,
         };
         Some(state.registry.dispatch(d, cmd).1)
@@ -299,13 +428,28 @@ pub async fn bulk(
     if b.exercise.trim().is_empty() {
         return Ok(form_err(&headers, AppError::BadRequest("exercise required".to_string())));
     }
-    if b.participant_ids.is_empty() || b.participant_ids.len() > 30 {
+    let mut seen = HashSet::new();
+    let participant_ids: Vec<i64> = b
+        .participant_ids
+        .into_iter()
+        .filter(|id| seen.insert(*id))
+        .collect();
+    if participant_ids.is_empty() || participant_ids.len() > 30 {
         return Ok(form_err(
             &headers,
             AppError::BadRequest("participant_ids must hold 1-30 entries".to_string()),
         ));
     }
-    for pid in &b.participant_ids {
+    let category = clean(&b.category);
+    let tracking = clean(&b.tracking);
+    let target_note = clean(&b.target_note);
+    if let Err(e) = check_tracking(&tracking) {
+        return Ok(form_err(&headers, e));
+    }
+    if let Err(e) = check_target_reps(b.target_reps) {
+        return Ok(form_err(&headers, e));
+    }
+    for pid in &participant_ids {
         if let Err(e) = participant_code(&state.pool, *pid).await {
             return Ok(form_err(&headers, e));
         }
@@ -315,18 +459,19 @@ pub async fn bulk(
         .begin()
         .await
         .map_err(|e| AppError::Internal(e.to_string()))?;
-    for pid in &b.participant_ids {
+    for pid in &participant_ids {
         sqlx::query(
             "INSERT INTO assignments
-             (session_id, participant_id, exercise, category, target_reps, target_note, assigned_by)
-             VALUES ($1,$2,$3,$4,$5,$6,$7)",
+             (session_id, participant_id, exercise, category, tracking, target_reps, target_note, assigned_by)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
         )
         .bind(sid)
         .bind(pid)
         .bind(b.exercise.trim())
-        .bind(b.category.clone())
+        .bind(category.clone())
+        .bind(tracking.clone())
         .bind(b.target_reps)
-        .bind(b.target_note.clone())
+        .bind(target_note.clone())
         .bind(_auth.0.user_id)
         .execute(&mut *tx)
         .await
@@ -338,13 +483,17 @@ pub async fn bulk(
     let mut delivered = 0;
     let mut queued = 0;
     let mut stored = 0;
-    for pid in &b.participant_ids {
-        if let Some(dev) = linked_device(&state.pool, *pid).await? {
+    let mut per_pid_status: Vec<(i64, String)> = Vec::with_capacity(participant_ids.len());
+    for pid in &participant_ids {
+        state.live.reset_assignment_reps(*pid);
+        let dev = linked_device(&state.pool, *pid).await?;
+        let outcome = if let Some(d) = dev {
             let (_, outcome) = state.registry.dispatch(
-                dev,
+                d,
                 WireCommand::SetExercise {
                     exercise: b.exercise.trim().to_string(),
-                    category: b.category.clone(),
+                    category: category.clone(),
+                    tracking: tracking.clone(),
                     target_reps: b.target_reps,
                 },
             );
@@ -352,45 +501,43 @@ pub async fn bulk(
                 Dispatch::Sent => delivered += 1,
                 Dispatch::Queued => queued += 1,
             }
+            Some(outcome)
         } else {
             // No band linked: assignment stored, nothing to dispatch.
             stored += 1;
-        }
+            None
+        };
+        per_pid_status.push((*pid, cmd_status(dev, outcome, &state.registry)));
     }
     if is_htmx(&headers) {
-        // Refresh affected cards OOB-style: one card fragment per id.
+        // Refresh affected cards OOB-style: one card fragment per id with its
+        // actual per-participant dispatch status.
         let mut out = String::new();
-        for pid in &b.participant_ids {
+        for (pid, status) in &per_pid_status {
             match state.live.get(*pid) {
                 Some(e) => {
                     let d = dashboard::card_data(&state.pool, &e).await;
-                    out.push_str(&dashboard::render_card_with_status(
-                        &d,
-                        Some("command sent"),
-                    ));
+                    out.push_str(&dashboard::render_card_with_status(&d, Some(status)));
                 }
                 None => {
                     let code = participant_code(&state.pool, *pid).await.unwrap_or_default();
                     let entry = LiveEntry::placeholder(*pid, &code);
                     let d = dashboard::card_data(&state.pool, &entry).await;
-                    out.push_str(&dashboard::render_card_with_status(
-                        &d,
-                        Some("command sent"),
-                    ));
+                    out.push_str(&dashboard::render_card_with_status(&d, Some(status)));
                 }
             }
         }
         out.push_str(&format!(
             "<div id=\"bulk-result\" hx-swap-oob=\"true\">assigned {} · delivered {} · queued {} · stored {}</div>",
-            b.participant_ids.len(),
+            participant_ids.len(),
             delivered,
             queued,
             stored
         ));
-        tracing::info!(sid, n = b.participant_ids.len(), delivered, queued, stored, exercise = %b.exercise.trim(), by = %_auth.0.username, "bulk assigned");
+        tracing::info!(sid, n = participant_ids.len(), delivered, queued, stored, exercise = %b.exercise.trim(), by = %_auth.0.username, "bulk assigned");
         let toast = format!(
             "Assigned {} · delivered {} · queued {} · stored {}",
-            b.participant_ids.len(),
+            participant_ids.len(),
             delivered,
             queued,
             stored
@@ -403,11 +550,52 @@ pub async fn bulk(
         axum::Json(serde_json::json!({
             "session_id": sid,
             "exercise": b.exercise.trim(),
-            "assigned": b.participant_ids.len(),
+            "assigned": participant_ids.len(),
             "delivered": delivered,
             "queued": queued,
             "stored": stored,
         })),
     )
         .into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn assign_body_accepts_blank_form_target_reps_and_json_ints() {
+        let form: AssignBody = serde_urlencoded::from_str(
+            "exercise=Plank&category=core&tracking=hold&target_reps=&target_note=",
+        )
+        .expect("blank target_reps in HTML form must deserialize");
+        assert_eq!(form.exercise, "Plank");
+        assert_eq!(form.target_reps, None);
+
+        let form_num: AssignBody =
+            serde_urlencoded::from_str("exercise=Squat&target_reps=15").unwrap();
+        assert_eq!(form_num.target_reps, Some(15));
+
+        let json_num: AssignBody =
+            serde_json::from_str(r#"{"exercise":"Squat","target_reps":12}"#).unwrap();
+        assert_eq!(json_num.target_reps, Some(12));
+
+        let json_null: AssignBody =
+            serde_json::from_str(r#"{"exercise":"Plank","target_reps":null}"#).unwrap();
+        assert_eq!(json_null.target_reps, None);
+
+        let json_blank: AssignBody =
+            serde_json::from_str(r#"{"exercise":"Plank","target_reps":""}"#).unwrap();
+        assert_eq!(json_blank.target_reps, None);
+    }
+
+    #[test]
+    fn target_reps_range_validation_enforces_1_to_999() {
+        assert!(check_target_reps(None).is_ok());
+        assert!(check_target_reps(Some(1)).is_ok());
+        assert!(check_target_reps(Some(999)).is_ok());
+        assert!(check_target_reps(Some(0)).is_err());
+        assert!(check_target_reps(Some(-5)).is_err());
+        assert!(check_target_reps(Some(1000)).is_err());
+    }
 }

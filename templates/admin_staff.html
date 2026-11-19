@@ -9,27 +9,32 @@
     </head>
     <body>
         {% include "_header.html" %}
-        <main class="max-w-3xl mx-auto p-4">
+        <main class="max-w-4xl mx-auto px-[12px] py-4">
             <h1>Staff</h1>
-            <form
-                method="post"
-                action="/admin/staff"
-                hx-post="/admin/staff"
-                hx-target="#s-rows"
-                hx-swap="beforeend"
-            >
-                <input name="username" class="field" placeholder="username" aria-label="Username" required /><input
-                    class="field"
-                    name="password"
-                    type="password"
-                    placeholder="password"
-                    aria-label="Password"
-                    required
-                /><select name="role" class="field" aria-label="Role">
-                    <option value="instructor">instructor</option>
-                    <option value="volunteer">volunteer</option></select
-                ><button class="btn btn-primary">Create</button>
-            </form>
+            <details class="create-drawer">
+                <summary class="btn btn-primary btn-sm">+ Add staff</summary>
+                <form
+                    class="create-drawer-form"
+                    method="post"
+                    action="/admin/staff"
+                    hx-post="/admin/staff"
+                    hx-target="#s-rows"
+                    hx-swap="beforeend"
+                    hx-on::after-request="if(event.detail.successful && event.detail.xhr.getResponseHeader('HX-Reswap') !== 'none') this.reset()"
+                >
+                    <input name="username" class="field" placeholder="username" aria-label="Username" required /><input
+                        class="field"
+                        name="password"
+                        type="password"
+                        placeholder="password"
+                        aria-label="Password"
+                        required
+                    /><select name="role" class="field" aria-label="Role">
+                        <option value="instructor">instructor</option>
+                        <option value="volunteer">volunteer</option></select
+                    ><button class="btn btn-primary">Create</button>
+                </form>
+            </details>
             <div class="tbl-wrap">
             <table class="tbl">
                 <thead>

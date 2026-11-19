@@ -5,14 +5,19 @@
      links a role may not use simply 403. The theme toggle is a plain
      button (not a form) so read-only pages keep exactly one form. -->
 <header id="app-header">
-    <a class="brand" href="/">Azrust</a>
+    <a class="brand" href="{% if is_instructor %}/{% else %}/volunteer{% endif %}">Azrust</a>
     <nav aria-label="Primary">
-        <a href="/">Live grid</a>
-        <a href="/sessions">Sessions</a>
+        {% if is_instructor %}<a href="/">Live</a>
+        <a href="/sessions">Sessions</a>{% endif %}
         <a href="/volunteer">Volunteer</a>
-        <a href="/admin/participants">Participants</a>
-        <a href="/admin/devices">Devices</a>
-        <a href="/admin/staff">Staff</a>
+        {% if is_instructor %}<details class="nav-menu" id="nav-manage">
+            <summary class="nav-menu-trigger">Manage</summary>
+            <div class="nav-menu-panel" role="menu">
+                <a href="/admin/participants" role="menuitem">Participants</a>
+                <a href="/admin/devices" role="menuitem">Devices</a>
+                <a href="/admin/staff" role="menuitem">Staff</a>
+            </div>
+        </details>{% endif %}
     </nav>
     <div class="header-actions">
         <button type="button" class="theme-toggle" id="theme-toggle" aria-label="Theme: automatic" title="Theme: automatic">
@@ -25,8 +30,8 @@
         </form>
     </div>
     <script>
-        // Mark the current route's nav link (aria-current) so users can
-        // tell where they are; the current page is then non-clickable.
+        // Mark the current route's nav link (aria-current) and highlight the
+        // Manage trigger when on an /admin/* route.
         (function () {
             var path = location.pathname;
             var best = null;
@@ -44,7 +49,19 @@
                 });
             if (best) {
                 best.setAttribute("aria-current", "page");
+                var menu = best.closest("details.nav-menu");
+                if (menu) menu.setAttribute("data-active", "true");
                 if (best.scrollIntoView) best.scrollIntoView({ block: "nearest", inline: "nearest" });
+            }
+            // Close the Manage dropdown when clicking outside or pressing Escape.
+            var manage = document.getElementById("nav-manage");
+            if (manage) {
+                document.addEventListener("click", function (e) {
+                    if (manage.open && !manage.contains(e.target)) manage.open = false;
+                });
+                document.addEventListener("keydown", function (e) {
+                    if (e.key === "Escape" && manage.open) manage.open = false;
+                });
             }
         })();
         // Theme toggle: auto → light → dark → auto. Stored per browser.

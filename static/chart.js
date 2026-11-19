@@ -62,10 +62,60 @@
         }
     }
 
+    // A flat dashed reference line across the plotted time range. Guides are
+    // skipped by the tooltip so hovering only reports real readings.
+    function guide(label, from, to, y, color) {
+        return {
+            label: label,
+            isGuide: true,
+            data: [{ x: from, y: y }, { x: to, y: y }],
+            borderColor: color,
+            borderWidth: 1,
+            borderDash: [6, 4],
+            pointRadius: 0,
+            pointHitRadius: 0,
+            tension: 0,
+            fill: false,
+        };
+    }
+    // Shared options: one y-axis, time on x, no legend (the captions in
+    // detail.html explain the colours), tooltips for real readings only.
+    function chartOptions(yScale, label) {
+        return {
+            responsive: true,
+            maintainAspectRatio: false,
+            interaction: { mode: "nearest", axis: "x", intersect: false },
+            plugins: {
+                legend: { display: false },
+                tooltip: {
+                    filter: function (item) { return !item.dataset.isGuide; },
+                    callbacks: {
+                        title: function (items) {
+                            if (!items.length) return "";
+                            return fmtTime(items[0].parsed.x);
+                        },
+                        label: label,
+                    },
+                },
+            },
+            scales: {
+                x: {
+                    type: "linear",
+                    ticks: {
+                        autoSkip: true,
+                        maxTicksLimit: 6,
+                        callback: function (v) { return fmtTime(v); },
+                    },
+                },
+                y: yScale,
+            },
+        };
+    }
     function rpeDataset(data) {
         return {
             label: "RPE",
             data: data,
+            showLine: false,
             type: "scatter",
             backgroundColor: RPE_COLOR,
             borderColor: RPE_COLOR,
@@ -81,6 +131,18 @@
         return typeof rec.quality_avg === "number" ? rec.quality_avg : null;
     }
 
+    // Derive HR zone from target zone bounds when the band omitted `zone`
+    // (mirrors server scorer::effective_zone).
+    function effectiveZone(p, bounds) {
+        if (p.zone) return p.zone;
+        if (p.hr != null && bounds && bounds[1] >= bounds[0]) {
+            if (p.hr < bounds[0]) return "below";
+            if (p.hr > bounds[1]) return "above";
+            return "in";
+        }
+        return null;
+    }
+
     // petite-vue store factory. `props` comes from the v-scope expression.
     function HistoryChart(props) {
         // Class instances MUST live outside the reactive scope: petite-vue
@@ -88,7 +150,11 @@
         // with internal slots (Chart.js charts, EventSources) breaks their
         // methods ("Cannot create proxy with a non-object" / illegal
         // invocation). Closure locals stay invisible to reactivity.
-        var chartInst = null;
+        var hrChart = null;
+        var qChart = null;
+        var themed = false;
+        // Target zone from /latest, drawn as two dashed guide lines.
+        var zoneBounds = null;
         var eventSrc = null;
         // Zone per HR point, read by the segment-color callback at draw
         // time. Refreshed alongside the data so in-place updates recolor.
@@ -105,6 +171,7 @@
             assignmentLine: "—",
             zoneLine: "—",
             notice: "",
+            hasQuality: true,
             esErrors: 0,
             lastLoadAt: 0,
             refreshTimer: null,
@@ -228,6 +295,10 @@
                                                   : "")
                                             : "—";
                                     var z = latest.zone;
+                                    zoneBounds =
+                                        z && z.low_bpm != null && z.high_bpm != null
+                                            ? [z.low_bpm, z.high_bpm]
+                                            : null;
                                     self.zoneLine =
                                         z && z.low_bpm != null && z.high_bpm != null
                                             ? z.low_bpm + "–" + z.high_bpm + " bpm"
@@ -242,21 +313,23 @@
                     });
             },
 
+            // Two stacked charts with one y-axis each, so neither needs a
+            // legend to decode: heart rate (coloured by zone, target zone as
+            // dashed lines, effort ratings as triangles) and movement quality
+            // (0-1, the "check form" cutoff as a dashed line).
             render: function (pts) {
-                var canvas = document.querySelector(
-                    "#chart-" + this.pid + " canvas"
-                );
-                if (!canvas) return;
+                var box = document.getElementById("chart-" + this.pid);
+                var hrCanvas = box && box.querySelector('canvas[data-chart="hr"]');
+                var qCanvas = box && box.querySelector('canvas[data-chart="quality"]');
+                if (!hrCanvas || !qCanvas) return;
                 if (typeof window.Chart === "undefined") {
                     this.notice =
                         "Chart.js failed to load (re-run scripts/vendor.sh).";
                     return;
                 }
-                var hr = pts.filter(function (p) { return p.hr != null; });
-                if (!hr.length) return;
-
                 var self = this;
-                hrZonesCache = hr.map(function (p) { return p.zone; });
+                var hr = pts.filter(function (p) { return p.hr != null; });
+                hrZonesCache = hr.map(function (p) { return effectiveZone(p, zoneBounds); });
                 var hrData = hr.map(function (p) { return { x: p.ts, y: p.hr }; });
                 var qData = pts
                     .filter(function (p) { return p.q != null; })
@@ -264,28 +337,18 @@
                 var rpeData = hr
                     .filter(function (p) { return p.rpe != null; })
                     .map(function (p) { return { x: p.ts, y: p.hr, rpe: p.rpe }; });
+                self.hasQuality = qData.length > 0;
 
-                // Live refresh: patch data in place with animations off, so
-                // new points snap in instead of replaying the full draw-in
-                // animation every 5s. Only the first paint animates.
-                if (chartInst) {
-                    chartInst.data.datasets[0].data = hrData;
-                    chartInst.data.datasets[1].data = qData;
-                    var hasRpe = !!chartInst.data.datasets[2];
-                    if (rpeData.length && !hasRpe) {
-                        chartInst.data.datasets.push(rpeDataset(rpeData));
-                    } else if (rpeData.length && hasRpe) {
-                        chartInst.data.datasets[2].data = rpeData;
-                    } else if (!rpeData.length && hasRpe) {
-                        chartInst.data.datasets.splice(2, 1);
-                    }
-                    chartInst.update("none");
-                    return;
-                }
+                var xMin = null;
+                var xMax = null;
+                pts.forEach(function (p) {
+                    if (xMin === null || p.ts < xMin) xMin = p.ts;
+                    if (xMax === null || p.ts > xMax) xMax = p.ts;
+                });
 
-                var datasets = [
+                var hrSets = [
                     {
-                        label: "HR (bpm)",
+                        label: "Heart rate",
                         data: hrData,
                         borderWidth: 2,
                         tension: 0.15,
@@ -298,100 +361,97 @@
                             },
                         },
                     },
+                ];
+                if (zoneBounds && hrData.length && xMin !== null) {
+                    hrSets.push(guide("Zone low", xMin, xMax, zoneBounds[0], ZONE_COLORS["in"]));
+                    hrSets.push(guide("Zone high", xMin, xMax, zoneBounds[1], ZONE_COLORS["in"]));
+                }
+                if (rpeData.length) {
+                    hrSets.push(rpeDataset(rpeData));
+                }
+
+                var qSets = [
                     {
-                        label: "Quality (0–1)",
+                        label: "Quality",
                         data: qData,
-                        yAxisID: "y1",
-                        type: "line",
                         borderWidth: 1.5,
                         tension: 0.15,
-                        pointRadius: 2,
-                        borderColor: "#a16207",
+                        pointRadius: 3,
+                        borderColor: "#8e8e93",
                         pointBackgroundColor: function (c) {
                             var y = c.raw && c.raw.y;
                             return y != null && y >= self.cutoff
                                 ? QUALITY_GOOD
                                 : QUALITY_CHECK;
                         },
+                        pointBorderColor: "transparent",
                     },
                 ];
-                if (rpeData.length) {
-                    datasets.push(rpeDataset(rpeData));
+                if (qData.length && xMin !== null) {
+                    qSets.push(guide("Check form below", xMin, xMax, self.cutoff, QUALITY_CHECK));
                 }
 
-                var tc = themeColors();
+                if (hrChart && qChart) {
+                    // Live refresh: swap the data in with animations off, so
+                    // new points snap in instead of replaying the draw-in.
+                    hrChart.data.datasets = hrSets;
+                    qChart.data.datasets = qSets;
+                    hrChart.update("none");
+                    qChart.update("none");
+                    return;
+                }
+
                 window.Chart.defaults.font.family =
                     getComputedStyle(document.body).fontFamily;
-                chartInst = new window.Chart(canvas, {
+                hrChart = new window.Chart(hrCanvas, {
                     type: "line",
-                    data: { datasets: datasets },
-                    options: {
-                        responsive: true,
-                        maintainAspectRatio: false,
-                        interaction: { mode: "index", intersect: false },
-                        plugins: {
-                            legend: {
-                                display: true,
-                                labels: { color: tc.text, usePointStyle: true, boxWidth: 8 },
-                            },
-                            tooltip: {
-                                callbacks: {
-                                    title: function (items) {
-                                        if (!items.length) return "";
-                                        return fmtTime(items[0].parsed.x);
-                                    },
-                                    label: function (item) {
-                                        if (item.dataset.label === "RPE") {
-                                            return "RPE " + item.raw.rpe;
-                                        }
-                                        if (item.dataset.yAxisID === "y1") {
-                                            var qv = item.parsed.y;
-                                            var mark =
-                                                qv >= self.cutoff
-                                                    ? "✓ good"
-                                                    : "! check";
-                                            return (
-                                                "Quality " + mark + " (" + qv.toFixed(2) + ")"
-                                            );
-                                        }
-                                        return "HR " + item.parsed.y + " bpm";
-                                    },
-                                },
-                            },
-                        },
-                        scales: {
-                            x: {
-                                type: "linear",
-                                title: { display: true, text: "time" },
-                                ticks: {
-                                    autoSkip: true,
-                                    maxTicksLimit: 6,
-                                    callback: function (v) { return fmtTime(v); },
-                                },
-                            },
-                            y: { title: { display: true, text: "bpm" } },
-                            y1: {
-                                min: 0,
-                                max: 1,
-                                position: "right",
-                                grid: { drawOnChartArea: false },
-                                title: { display: true, text: "quality" },
-                            },
-                        },
-                    },
+                    data: { datasets: hrSets },
+                    options: chartOptions(
+                        { title: { display: true, text: "bpm" } },
+                        function (item) {
+                            if (item.dataset.label === "RPE") {
+                                return "Effort rating (RPE) " + item.raw.rpe + " of 10";
+                            }
+                            var z = hrZonesCache[item.dataIndex];
+                            var word = z === "in" ? "in zone"
+                                : z === "below" ? "below zone"
+                                : z === "above" ? "above zone" : "";
+                            return "Heart rate " + item.parsed.y + " bpm" +
+                                (word ? " · " + word : "");
+                        }
+                    ),
                 });
-                applyTheme(chartInst);
-                chartInst.update("none");
-                // Re-colour on theme toggle or OS appearance change.
-                var retheme = function () {
-                    if (!chartInst) return;
-                    applyTheme(chartInst);
-                    chartInst.update("none");
-                };
-                document.addEventListener("azrust:theme", retheme);
-                if (window.matchMedia) {
-                    var mq = window.matchMedia("(prefers-color-scheme: dark)");
-                    if (mq.addEventListener) mq.addEventListener("change", retheme);
+                qChart = new window.Chart(qCanvas, {
+                    type: "line",
+                    data: { datasets: qSets },
+                    options: chartOptions(
+                        { min: 0, max: 1, title: { display: true, text: "score" } },
+                        function (item) {
+                            var qv = item.parsed.y;
+                            return "Quality " + qv.toFixed(2) +
+                                (qv >= self.cutoff ? " · good" : " · check form");
+                        }
+                    ),
+                });
+                [hrChart, qChart].forEach(function (c) {
+                    applyTheme(c);
+                    c.update("none");
+                });
+                if (!themed) {
+                    themed = true;
+                    // Re-colour on theme toggle or OS appearance change.
+                    var retheme = function () {
+                        [hrChart, qChart].forEach(function (c) {
+                            if (!c) return;
+                            applyTheme(c);
+                            c.update("none");
+                        });
+                    };
+                    document.addEventListener("azrust:theme", retheme);
+                    if (window.matchMedia) {
+                        var mq = window.matchMedia("(prefers-color-scheme: dark)");
+                        if (mq.addEventListener) mq.addEventListener("change", retheme);
+                    }
                 }
             },
         };

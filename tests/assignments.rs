@@ -173,6 +173,87 @@ async fn instructor_assign_reaches_live_band() {
 }
 
 #[tokio::test]
+async fn assign_forwards_tracking_and_validates_it() {
+    let (addr, pool, _) = server().await;
+    staff(&pool, "asn-coach-trk", "instructor").await;
+    let (_, pid) = linked(&pool, "TRK1").await;
+    let mut ws = band(addr, "asntok-TRK1", 107).await;
+    let cookie = coach_cookie(addr, "asn-coach-trk").await;
+    let c = http_client();
+
+    // Explicit tracking reaches the band and is stored.
+    let res = c.post(format!("http://{addr}/participants/{pid}/assign"))
+        .header("cookie", cookie.clone())
+        .json(&serde_json::json!({"exercise":"Wall sits","category":"squat_lunge","tracking":"hold"}))
+        .send().await.unwrap();
+    assert_eq!(res.status(), 200);
+    let cmd = next_json(&mut ws).await;
+    assert_eq!(cmd["cmd"], "set_exercise");
+    assert_eq!(cmd["category"], "squat_lunge");
+    assert_eq!(cmd["tracking"], "hold");
+    let stored: Option<String> = sqlx::query_scalar(
+        "SELECT tracking FROM assignments WHERE participant_id = $1 ORDER BY id DESC LIMIT 1",
+    )
+    .bind(pid).fetch_one(&pool).await.unwrap();
+    assert_eq!(stored.as_deref(), Some("hold"));
+
+    // Blank dropdowns (HTML forms send "") are omitted, not sent as values.
+    let res = c.post(format!("http://{addr}/participants/{pid}/assign"))
+        .header("cookie", cookie.clone())
+        .json(&serde_json::json!({"exercise":"Goblet squats","category":"","tracking":""}))
+        .send().await.unwrap();
+    assert_eq!(res.status(), 200);
+    let cmd = next_json(&mut ws).await;
+    assert!(cmd.get("category").is_none(), "blank category omitted: {cmd}");
+    assert!(cmd.get("tracking").is_none(), "blank tracking omitted: {cmd}");
+
+    // Unknown tracking mode -> 400, nothing stored or sent.
+    let res = c.post(format!("http://{addr}/participants/{pid}/assign"))
+        .header("cookie", cookie)
+        .json(&serde_json::json!({"exercise":"Plank","category":"core","tracking":"forever"}))
+        .send().await.unwrap();
+    assert_eq!(res.status(), 400);
+}
+
+#[tokio::test]
+async fn hold_time_is_summed_on_the_live_card() {
+    let (addr, pool, _) = server().await;
+    staff(&pool, "asn-coach-hold", "instructor").await;
+    let (token, pid) = linked(&pool, "HOLD1").await;
+    let cookie = coach_cookie(addr, "asn-coach-hold").await;
+    let c = http_client();
+
+    let res = c.post(format!("http://{addr}/participants/{pid}/assign"))
+        .header("cookie", cookie.clone())
+        .json(&serde_json::json!({"exercise":"Plank","category":"core","tracking":"hold"}))
+        .send().await.unwrap();
+    assert_eq!(res.status(), 200);
+
+    // Two hold windows after the assignment: 4.0 s + 5.0 s = 0:09.
+    let now = chrono::Utc::now().timestamp_millis();
+    let body = serde_json::json!({"type":"frames","boot_id":4401,"frames":[
+        {"seq":0,"ts":now - 5000,"dur":5000,"v":2,"activity":{"intensity":0.0,"timed_s":4.0}},
+        {"seq":1,"ts":now,"dur":5000,"v":2,"activity":{"intensity":0.0,"timed_s":5.0}}]});
+    let res = c.post(format!("http://{addr}/api/ingest"))
+        .bearer_auth(&token).json(&body).send().await.unwrap();
+    assert_eq!(res.status(), 200);
+
+    let html = c.get(format!("http://{addr}/")).header("cookie", cookie.clone())
+        .send().await.unwrap().text().await.unwrap();
+    assert!(html.contains("time 0:09"), "card shows summed hold time");
+
+    // A new assignment starts the clock again.
+    let res = c.post(format!("http://{addr}/participants/{pid}/assign"))
+        .header("cookie", cookie.clone())
+        .json(&serde_json::json!({"exercise":"Goblet squats","category":"squat_lunge"}))
+        .send().await.unwrap();
+    assert_eq!(res.status(), 200);
+    let html = c.get(format!("http://{addr}/")).header("cookie", cookie)
+        .send().await.unwrap().text().await.unwrap();
+    assert!(!html.contains("time 0:09"), "old hold time does not carry over");
+}
+
+#[tokio::test]
 async fn assign_queues_offline_then_flushes_on_connect() {
     let (addr, pool, _) = server().await;
     staff(&pool, "asn-coach-02", "instructor").await;
@@ -324,4 +405,106 @@ async fn over_zone_frame_pushes_cue_to_live_band() {
     let msg = next_json(&mut ws).await;
     assert_eq!(msg["cmd"], "cue");
     assert_eq!(msg["kind"], "over_zone");
+}
+
+#[tokio::test]
+async fn assign_form_blank_target_reps_and_range_validation() {
+    let (addr, pool, _) = server().await;
+    staff(&pool, "asn-coach-blank", "instructor").await;
+    let (_, pid) = linked(&pool, "BLNK1").await;
+    let cookie = coach_cookie(addr, "asn-coach-blank").await;
+    let c = http_client();
+
+    // HTML form POST with blank target_reps= succeeds (C11).
+    let res = c
+        .post(format!("http://{addr}/participants/{pid}/assign"))
+        .header("cookie", cookie.clone())
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body("exercise=Plank&category=core&tracking=hold&target_reps=&target_note=")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+
+    // Out-of-range target_reps -> 400 in both assign and bulk.
+    for bad in [0, -1, 1000] {
+        let res = c
+            .post(format!("http://{addr}/participants/{pid}/assign"))
+            .header("cookie", cookie.clone())
+            .json(&serde_json::json!({"exercise":"Squat","target_reps":bad}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 400, "target_reps={bad} must 400");
+    }
+    let sid = open_session(&pool).await;
+    let res = c
+        .post(format!("http://{addr}/sessions/{sid}/assignments/bulk"))
+        .header("cookie", cookie.clone())
+        .json(&serde_json::json!({"participant_ids":[pid, pid],"exercise":"Squat","target_reps":10}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let v: serde_json::Value = res.json().await.unwrap();
+    assert_eq!(v["assigned"], 1, "duplicate participant_ids deduped: {v}");
+}
+
+#[tokio::test]
+async fn derived_over_zone_and_ease_off_cues() {
+    let (addr, pool, _) = server().await;
+    staff(&pool, "asn-coach-ease", "instructor").await;
+    let (_, pid) = linked(&pool, "EASE1").await;
+    let mut ws = band(addr, "asntok-EASE1", 108).await;
+    let cookie = coach_cookie(addr, "asn-coach-ease").await;
+    let c = http_client();
+    // Set target zone 60-120 (consumes set_zone on WS).
+    let res = c
+        .post(format!("http://{addr}/participants/{pid}/zone"))
+        .header("cookie", cookie)
+        .json(&serde_json::json!({"low_bpm": 60, "high_bpm": 120}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let zcmd = next_json(&mut ws).await;
+    assert_eq!(zcmd["cmd"], "set_zone");
+
+    // Frame omits `zone`; HR 145 > 120 derives "above" -> over_zone cue!
+    let f1 = serde_json::json!({"type": "frames", "boot_id": 108, "frames": [
+        {"seq": 0, "ts": 1790000000000i64, "dur": 5000, "v": 2,
+         "activity": {"hr": 145, "reps": 0, "intensity": 0.2}}
+    ]});
+    assert_eq!(
+        c.post(format!("http://{addr}/api/ingest"))
+            .bearer_auth("asntok-EASE1")
+            .json(&f1)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    let cue1 = next_json(&mut ws).await;
+    assert_eq!(cue1["cmd"], "cue");
+    assert_eq!(cue1["kind"], "over_zone");
+
+    // HR drops back into 60-120 (zone omitted) -> ease_off cue!
+    let f2 = serde_json::json!({"type": "frames", "boot_id": 108, "frames": [
+        {"seq": 1, "ts": 1790000005000i64, "dur": 5000, "v": 2,
+         "activity": {"hr": 100, "reps": 1, "intensity": 0.2}}
+    ]});
+    assert_eq!(
+        c.post(format!("http://{addr}/api/ingest"))
+            .bearer_auth("asntok-EASE1")
+            .json(&f2)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    let cue2 = next_json(&mut ws).await;
+    assert_eq!(cue2["cmd"], "cue");
+    assert_eq!(cue2["kind"], "ease_off");
 }

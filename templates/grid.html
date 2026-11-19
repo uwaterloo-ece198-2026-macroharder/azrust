@@ -13,40 +13,82 @@
         {% include "_session_header.html" %}
         <main class="max-w-7xl mx-auto px-[10px] py-4">
         <div class="controls">
-            <label
-                >Sort
-                <select id="sort" class="field" aria-label="Sort cards">
-                    <option value="stable">Stable</option>
-                    <option value="need">By need</option>
-                </select></label
-            >
+            <div class="controls-row">
+                <div class="filter-bar" role="group" aria-label="Filter cards">
+                    <button type="button" class="filter-chip" data-filter="all" aria-pressed="true">All</button>
+                    <button type="button" class="filter-chip" data-filter="help" aria-pressed="false">Needs help</button>
+                    <button type="button" class="filter-chip" data-filter="above" aria-pressed="false">Above zone</button>
+                    <button type="button" class="filter-chip" data-filter="resting" aria-pressed="false">Resting</button>
+                    <button type="button" class="filter-chip" data-filter="stale" aria-pressed="false">Stale</button>
+                </div>
+                <div class="controls-right">
+                    <button type="button" id="requests-pill" class="requests-pill hidden" aria-live="polite"></button>
+                    <label class="sort-wrap"
+                        ><span class="sr-only sm:not-sr-only">Sort</span>
+                        <select id="sort" class="field field-compact" aria-label="Sort cards">
+                            <option value="stable">Stable</option>
+                            <option value="need">By need</option>
+                        </select></label
+                    >
+                    <button type="button" id="bulk-toggle" class="btn btn-ghost btn-sm" aria-expanded="false" aria-controls="bulk-bar">
+                        Group assign
+                    </button>
+                </div>
+            </div>
             <form method="post" action="/sessions/{{ sid }}/assignments/bulk"
-                  id="bulk-bar">
-                <input
-                    class="field"
-                    name="exercise"
-                    placeholder="exercise for checked cards"
-                    aria-label="Exercise for checked cards"
-                    required
-                /><select
-                    class="field"
-                    name="category"
-                    aria-label="Category"
-                >{% include "_category_options.html" %}</select><input
-                    class="field"
-                    name="target_reps"
-                    type="number"
-                    placeholder="reps"
-                    aria-label="Target reps"
-                /><input
-                    class="field"
-                    name="target_note"
-                    placeholder="note"
-                    aria-label="Target note"
-                /><label class="inline-flex items-center gap-1"
-                    ><input type="checkbox" id="select-visible" /> Select visible</label
-                ><button type="submit" class="btn btn-primary">Assign to checked</button
-                ><span id="bulk-result" class="text-sm"></span>
+                  id="bulk-bar" class="bulk-drawer hidden">
+                <div class="bulk-drawer-head">
+                    <span id="bulk-count" class="bulk-count">0 selected</span>
+                    <label class="bulk-select-all"
+                        ><input type="checkbox" id="select-visible" /> Select visible</label
+                    >
+                    <button type="button" id="bulk-clear" class="btn btn-ghost btn-sm">Clear</button>
+                    <button type="button" id="bulk-close" class="btn btn-ghost btn-sm">Done</button>
+                </div>
+                <div class="bulk-drawer-main">
+                    <input
+                        class="field"
+                        name="exercise"
+                        list="exercise-list"
+                        autocomplete="off"
+                        placeholder="Exercise for selected cards…"
+                        aria-label="Exercise for checked cards"
+                        required
+                    />
+                    <button type="submit" class="btn btn-primary">Assign to checked</button>
+                </div>
+                <details class="bulk-options">
+                    <summary>More options (category, tracking, reps, note)</summary>
+                    <div class="bulk-options-grid">
+                        <select
+                            class="field"
+                            name="category"
+                            aria-label="Category"
+                        >{% include "_category_options.html" %}</select>
+                        <select
+                            class="field"
+                            name="tracking"
+                            aria-label="Tracking"
+                            title="How the band measures this exercise"
+                        >{% include "_tracking_options.html" %}</select>
+                        <input
+                            class="field"
+                            name="target_reps"
+                            type="number"
+                            min="1"
+                            max="999"
+                            placeholder="Target reps"
+                            aria-label="Target reps"
+                        />
+                        <input
+                            class="field"
+                            name="target_note"
+                            placeholder="Note"
+                            aria-label="Target note"
+                        />
+                    </div>
+                </details>
+                <span id="bulk-result" class="text-sm"></span>
             </form>
         </div>
         <div sse-connect="/stream">
@@ -167,12 +209,10 @@
             } catch (e) {}
             // ---- Edit-safe live updates (Dashboard Design §4) ----
             // A full-card OOB swap wipes open forms, typed-but-unsubmitted
-            // values, and focus — worse than a stale card. So a card with an
-            // open zone/assign form, a focused field, or dirty inputs keeps
-            // its DOM and drops the SSE update (the 1s tick brings a fresh
-            // one once editing ends). Snapshots are likewise skipped while
-            // ANY card is being edited; other cards keep updating via their
-            // own card events.
+            // values, and focus — worse than a stale card. Only treat VISIBLE
+            // (open) zone/assign forms or focused non-checkbox inputs as
+            // editing; pre-filled values inside hidden forms must never freeze
+            // live updates (C14).
             function cardIsEditing(card) {
                 if (!card) return false;
                 var ae = document.activeElement;
@@ -180,16 +220,13 @@
                     ae &&
                     card.contains(ae) &&
                     /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName) &&
-                    ae.type !== "checkbox"
+                    ae.type !== "checkbox" &&
+                    !ae.closest(".hidden")
                 )
                     return true;
                 var forms = card.querySelectorAll(".zone-form, .assign-form");
                 for (var i = 0; i < forms.length; i++) {
                     if (!forms[i].classList.contains("hidden")) return true;
-                    var inputs = forms[i].querySelectorAll("input");
-                    for (var j = 0; j < inputs.length; j++) {
-                        if (inputs[j].value !== "") return true;
-                    }
                 }
                 return false;
             }
@@ -198,6 +235,69 @@
                     grid.querySelectorAll("[id^=card-]"),
                     cardIsEditing,
                 );
+            }
+            // ---- Quick grid filters & active-request summary pill (D5) ----
+            var activeFilter = "all";
+            var filterBtns = Array.prototype.slice.call(
+                document.querySelectorAll(".filter-chip[data-filter]"),
+            );
+            var reqPill = document.getElementById("requests-pill");
+            function cardMatchesFilter(card, f) {
+                if (f === "all") return true;
+                if (f === "help") {
+                    var req = card.dataset.request || "";
+                    return req === "urgent" || req === "call" || parseFloat(card.dataset.attention || 0) >= 0.5;
+                }
+                if (f === "above") return card.dataset.zone === "above";
+                if (f === "resting") return card.dataset.resting === "true";
+                if (f === "stale") return card.dataset.stale === "true";
+                return true;
+            }
+            function applyFilter() {
+                grid.querySelectorAll("[id^=card-]").forEach(function (card) {
+                    var show = cardMatchesFilter(card, activeFilter);
+                    card.classList.toggle("filter-hidden", !show);
+                });
+                filterBtns.forEach(function (btn) {
+                    btn.setAttribute("aria-pressed", btn.dataset.filter === activeFilter ? "true" : "false");
+                });
+            }
+            function refreshRequestSummary() {
+                if (!reqPill) return;
+                var urgents = 0;
+                var calls = 0;
+                grid.querySelectorAll("[id^=card-]").forEach(function (card) {
+                    if (card.dataset.request === "urgent") urgents++;
+                    else if (card.dataset.request === "call") calls++;
+                });
+                if (urgents + calls === 0) {
+                    reqPill.classList.add("hidden");
+                    reqPill.classList.remove("requests-pill-urgent");
+                    reqPill.textContent = "";
+                    return;
+                }
+                var parts = [];
+                if (urgents > 0) parts.push("🆘 " + urgents + " urgent");
+                if (calls > 0) parts.push("📞 " + calls + (calls === 1 ? " call" : " calls"));
+                reqPill.textContent = parts.join(" · ");
+                reqPill.classList.remove("hidden");
+                reqPill.classList.toggle("requests-pill-urgent", urgents > 0);
+            }
+            filterBtns.forEach(function (btn) {
+                btn.addEventListener("click", function () {
+                    activeFilter = btn.dataset.filter || "all";
+                    applyFilter();
+                });
+            });
+            if (reqPill) {
+                reqPill.addEventListener("click", function () {
+                    activeFilter = activeFilter === "help" ? "all" : "help";
+                    applyFilter();
+                    var first = grid.querySelector('[id^=card-][data-request="urgent"], [id^=card-][data-request="call"]');
+                    if (first && first.scrollIntoView) {
+                        first.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                    }
+                });
             }
             // Snapshots dropped while editing are deferred, not lost: the
             // server sends them on membership change and stale flips, so
@@ -212,7 +312,17 @@
                 );
                 applySort(sortSel.value);
                 refreshLiveCount();
+                applyFilter();
+                refreshRequestSummary();
             }
+            function flushDeferredSnapshot() {
+                if (deferredSnapshot && !anyCardEditing()) {
+                    var html = deferredSnapshot;
+                    deferredSnapshot = null;
+                    applySnapshot(html);
+                }
+            }
+            window.flushDeferredSnapshot = flushDeferredSnapshot;
             // Header count tracks the rendered cards (membership changes
             // arrive as SSE, not page loads).
             function refreshLiveCount() {
@@ -222,11 +332,17 @@
             }
             document.body.addEventListener("htmx:afterSettle", function () {
                 refreshLiveCount();
-                if (deferredSnapshot && !anyCardEditing()) {
-                    var html = deferredSnapshot;
-                    deferredSnapshot = null;
-                    applySnapshot(html);
-                }
+                applyFilter();
+                refreshRequestSummary();
+                flushDeferredSnapshot();
+            });
+            document.body.addEventListener("htmx:oobAfterSwap", function () {
+                refreshLiveCount();
+                applyFilter();
+                refreshRequestSummary();
+            });
+            grid.addEventListener("focusout", function () {
+                setTimeout(flushDeferredSnapshot, 0);
             });
             document.body.addEventListener("htmx:sseBeforeMessage", function (ev) {
                 var type = ev.detail && ev.detail.type;
@@ -245,14 +361,59 @@
             // whenever the grid DOM is replaced (checked *property* assignment
             // fires no mutation, so the observer can't loop on its own work).
             var checkedPids = new Set();
+            var bulkBar = document.getElementById("bulk-bar");
+            var bulkToggle = document.getElementById("bulk-toggle");
+            var bulkClose = document.getElementById("bulk-close");
+            var bulkClear = document.getElementById("bulk-clear");
+            var bulkCount = document.getElementById("bulk-count");
+            var bulkOpen = false;
+            function updateBulkDrawer() {
+                var n = checkedPids.size;
+                if (bulkCount) bulkCount.textContent = n + " selected";
+                if (bulkClear) bulkClear.disabled = n === 0;
+                if (bulkBar) bulkBar.classList.toggle("hidden", !bulkOpen);
+                if (bulkToggle) {
+                    bulkToggle.setAttribute("aria-expanded", bulkOpen ? "true" : "false");
+                    bulkToggle.classList.toggle("is-active", bulkOpen || n > 0);
+                    bulkToggle.textContent = n > 0 ? "Group assign (" + n + ")" : "Group assign";
+                }
+            }
+            if (bulkToggle) {
+                bulkToggle.addEventListener("click", function () {
+                    bulkOpen = !bulkOpen;
+                    updateBulkDrawer();
+                });
+            }
+            if (bulkClose) {
+                bulkClose.addEventListener("click", function () {
+                    bulkOpen = false;
+                    updateBulkDrawer();
+                });
+            }
+            if (bulkClear) {
+                bulkClear.addEventListener("click", function () {
+                    checkedPids.clear();
+                    grid.querySelectorAll(".bulk-pick").forEach(function (box) {
+                        box.checked = false;
+                    });
+                    var svBox = document.getElementById("select-visible");
+                    if (svBox) svBox.checked = false;
+                    updateBulkDrawer();
+                });
+            }
             grid.addEventListener("change", function (e) {
                 var box =
                     e.target && e.target.closest
                         ? e.target.closest(".bulk-pick")
                         : null;
                 if (!box) return;
-                if (box.checked) checkedPids.add(box.dataset.pid);
-                else checkedPids.delete(box.dataset.pid);
+                if (box.checked) {
+                    checkedPids.add(box.dataset.pid);
+                    bulkOpen = true;
+                } else {
+                    checkedPids.delete(box.dataset.pid);
+                }
+                updateBulkDrawer();
             });
             new MutationObserver(function () {
                 grid.querySelectorAll(".bulk-pick").forEach(function (box) {
@@ -260,8 +421,11 @@
                     if (box.checked !== want) box.checked = want;
                 });
             }).observe(grid, { childList: true, subtree: true });
-            // Keep the stable baseline current when a snapshot replaces cards.
+            updateBulkDrawer();
+            // Keep the stable baseline current when a snapshot replaces cards,
+            // ignoring snapshots that were deferred while editing (C14).
             document.body.addEventListener("htmx:sseBeforeMessage", function (ev) {
+                if (ev.defaultPrevented) return;
                 if (ev.detail && ev.detail.type === "snapshot") {
                     var tmp = document.createElement("div");
                     tmp.innerHTML = ev.detail.data || "";
@@ -283,7 +447,12 @@
                 if (window.htmx) htmx.process(content);
                 if (stableOrder.indexOf(content.id) === -1) stableOrder.push(content.id);
                 applySort(sortSel.value);
+                applyFilter();
+                refreshLiveCount();
+                refreshRequestSummary();
             });
+            refreshRequestSummary();
+            applyFilter();
 
             // Group-assign bar always goes through fetch (form JSON-ified),
             // then refreshed card fragments are swapped in place.
@@ -313,6 +482,7 @@
                             participant_ids: ids,
                             exercise: f.get("exercise"),
                             category: f.get("category") || null,
+                            tracking: f.get("tracking") || null,
                             target_reps: reps ? parseInt(reps, 10) : null,
                             target_note: f.get("target_note") || null,
                         }),
@@ -326,13 +496,6 @@
                             return r.text();
                         })
                         .then(function (html) {
-                            // Selections are fulfilled: drop them so the
-                            // swap-restore doesn't re-check the fresh boxes.
-                            ids.forEach(function (id) {
-                                checkedPids.delete(String(id));
-                            });
-                            var svBox = document.getElementById("select-visible");
-                            if (svBox) svBox.checked = false;
                             // Server returns refreshed card fragments + an
                             // OOB #bulk-result summary (success), or an OOB
                             // #toast patch when validation failed (the bulk
@@ -346,6 +509,13 @@
                                 showToast(terr.textContent, "error");
                                 return;
                             }
+                            // Selections are fulfilled: drop them so the
+                            // swap-restore doesn't re-check the fresh boxes.
+                            ids.forEach(function (id) {
+                                checkedPids.delete(String(id));
+                            });
+                            var svBox = document.getElementById("select-visible");
+                            if (svBox) svBox.checked = false;
                             Array.prototype.forEach.call(
                                 tmp.querySelectorAll("[id^=card-]"),
                                 function (card) {
@@ -362,6 +532,10 @@
                                 showToast(res.textContent, "success");
                             }
                             applySort(sortSel.value);
+                            applyFilter();
+                            refreshRequestSummary();
+                            bulkOpen = false;
+                            updateBulkDrawer();
                         })
                         .catch(function (err) {
                             var msg = "assign failed: " + String(err.message || err);
@@ -386,7 +560,7 @@
             if (sv) {
                 sv.addEventListener("change", function (e) {
                     document
-                        .querySelectorAll("#grid .bulk-pick")
+                        .querySelectorAll("#grid [id^=card-]:not(.filter-hidden) .bulk-pick")
                         .forEach(function (c) {
                             // Programmatic checks fire no change event, so
                             // sync the swap-restore set explicitly.
@@ -394,8 +568,11 @@
                             if (c.checked) checkedPids.add(c.dataset.pid);
                             else checkedPids.delete(c.dataset.pid);
                         });
+                    updateBulkDrawer();
                 });
             }
         </script>
+        {% include "_exercise_list.html" %}
+        <script src="/static/exercise-picker.js?v=2"></script>
     </body>
 </html>

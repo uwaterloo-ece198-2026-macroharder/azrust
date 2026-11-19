@@ -116,13 +116,21 @@ async fn run(mut socket: WebSocket, state: AppState, header_token: Option<String
     }
 
     // 4. frames <-> ack loop with pings, command pushes, and idle close.
+    // Track `last_activity` explicitly so the 15 s server ping tick does NOT
+    // reset the idle deadline — only inbound client traffic (frames, pong,
+    // command_ack, etc.) refreshes it.
     let mut pinger = tokio::time::interval(state.ws.ping_interval);
+    let mut last_activity = tokio::time::Instant::now();
     loop {
         tokio::select! {
             _ = pinger.tick() => {
                 if socket.send(Message::Ping(Bytes::new())).await.is_err() {
                     break;
                 }
+            }
+            _ = tokio::time::sleep_until(last_activity + state.ws.idle_timeout) => {
+                close(&mut socket, 1000, "idle").await;
+                break;
             }
             r = revoked.changed() => {
                 let _ = r;
@@ -149,14 +157,11 @@ async fn run(mut socket: WebSocket, state: AppState, header_token: Option<String
                     }
                 }
             }
-            res = tokio::time::timeout(state.ws.idle_timeout, socket.recv()) => {
+            res = socket.recv() => {
                 match res {
-                    Err(_) => {
-                        close(&mut socket, 1000, "idle").await;
-                        break;
-                    }
-                    Ok(None) | Ok(Some(Err(_))) => break,
-                    Ok(Some(Ok(msg))) => {
+                    None | Some(Err(_)) => break,
+                    Some(Ok(msg)) => {
+                        last_activity = tokio::time::Instant::now();
                         if !handle_msg(&state, &mut socket, device_id, msg).await {
                             break;
                         }
@@ -215,6 +220,15 @@ async fn handle_msg(
                         tracing::warn!(device_id, cmd_id, "band ignored command (unknown cmd?)");
                     }
                     state.registry.record_ack(device_id, cmd_id, status);
+                    if let Ok(Some(pid)) = sqlx::query_scalar::<_, i64>(
+                        "SELECT participant_id FROM device_links WHERE device_id=$1 AND unlinked_at IS NULL",
+                    )
+                    .bind(device_id)
+                    .fetch_optional(&state.pool)
+                    .await
+                    {
+                        state.live.mark_dirty(pid);
+                    }
                     true
                 }
                 DeviceMessage::Frames { boot_id, frames } => {
@@ -270,20 +284,14 @@ async fn handle_msg(
                     .await
                     {
                         Ok(out) => {
-                            if let Some(pid) = participant_id {
-                                crate::live::record_packet(&state.pool, &state.live, pid, &packet)
-                                    .await;
-                            }
-                            if packet.frames.iter().any(|f| {
-                                f.activity.as_ref().and_then(|a| a.zone.as_deref()) == Some("above")
-                            }) {
-                                let _ = state.registry.dispatch(
-                                    device_id,
-                                    crate::protocol::Command::Cue {
-                                        kind: "over_zone".to_string(),
-                                    },
-                                );
-                            }
+                            super::ingest_http::post_ingest_live_and_cues(
+                                state,
+                                device_id,
+                                participant_id,
+                                &packet,
+                                out.rows_inserted,
+                            )
+                            .await;
                             send(
                                 socket,
                                 &ServerMessage::Ack {
@@ -295,11 +303,12 @@ async fn handle_msg(
                             .await
                         }
                         Err(e) => {
+                            tracing::error!(device_id, error = %e, "ws store_packet failed");
                             send(
                                 socket,
                                 &ServerMessage::Error {
                                     code: "internal".to_string(),
-                                    message: e.to_string(),
+                                    message: "internal server error".to_string(),
                                 },
                             )
                             .await

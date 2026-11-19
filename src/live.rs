@@ -25,6 +25,12 @@ pub struct LiveEntry {
     /// Target zone for the open session, cached so a frame that omits `zone`
     /// can still be classified (protocol §2.2: the server derives it).
     pub zone_bounds: Option<(i64, i64)>,
+    /// Cumulative reps observed since the active assignment (reset on new
+    /// assignment). Complements DB-summed reps when rendering live cards.
+    pub assignment_reps: Option<i64>,
+    /// Newest band-side frame timestamp (ms) folded into this entry, used to
+    /// prevent old offline catch-up frames from overwriting newer live state.
+    pub last_frame_ts: Option<i64>,
     pub last_frame_at: Instant,
     /// Wall-clock twin of `last_frame_at` for API responses.
     pub last_seen: chrono::DateTime<chrono::Utc>,
@@ -56,6 +62,8 @@ impl LiveEntry {
             request: None,
             resting: None,
             zone_bounds: None,
+            assignment_reps: None,
+            last_frame_ts: None,
             last_frame_at: Instant::now(),
             last_seen: chrono::Utc::now(),
             attention: 0.0,
@@ -78,16 +86,7 @@ fn score_entry(e: &mut LiveEntry, stale_secs: u64) {
     input.resting = e.resting;
     // A band that never received `set_zone` omits the word; derive it from the
     // HR and the bounds we know, so "above zone" still scores.
-    if input.zone.is_none() {
-        if let Some((low, high)) = e.zone_bounds {
-            let hr = e
-                .activity
-                .as_ref()
-                .and_then(|a| a.get("hr"))
-                .and_then(serde_json::Value::as_i64);
-            input.zone = scorer::zone_word(hr, Some(low), Some(high));
-        }
-    }
+    input.zone = scorer::effective_zone(&e.activity, e.zone_bounds);
     e.attention = scorer::score(&input);
 }
 
@@ -144,6 +143,8 @@ impl LiveState {
             request: None,
             resting: None,
             zone_bounds: None,
+            assignment_reps: None,
+            last_frame_ts: None,
             last_frame_at: now,
             last_seen: chrono::Utc::now(),
             attention: 0.0,
@@ -151,8 +152,13 @@ impl LiveState {
             stale_emitted: false,
         });
         e.code = code.to_string();
-        if activity.is_some() {
-            e.activity = activity;
+        if let Some(act) = activity {
+            if let Some(r) = act.get("reps").and_then(serde_json::Value::as_i64) {
+                if r >= 0 {
+                    e.assignment_reps = Some(e.assignment_reps.unwrap_or(0) + r);
+                }
+            }
+            e.activity = Some(act);
         }
         if location.is_some() {
             e.location = location;
@@ -163,8 +169,12 @@ impl LiveState {
         if rpe.is_some() {
             e.rpe = rpe;
         }
-        if request.is_some() {
-            e.request = request;
+        if let Some(req) = request {
+            // Never allow a lower-priority "call" to downgrade an
+            // unacknowledged "urgent" request.
+            if e.request.as_deref() != Some("urgent") || req == "urgent" {
+                e.request = Some(req);
+            }
         }
         if resting.is_some() {
             e.resting = resting;
@@ -198,7 +208,8 @@ impl LiveState {
         if let Some(map) = e.activity.as_mut().and_then(|a| a.as_object_mut()) {
             map.remove("request");
         }
-        score_entry(e, 0);
+        let stale_secs = Instant::now().duration_since(e.last_frame_at).as_secs();
+        score_entry(e, stale_secs);
         e.dirty = true;
         true
     }
@@ -215,8 +226,47 @@ impl LiveState {
             return;
         }
         e.zone_bounds = bounds;
-        score_entry(e, 0);
+        let stale_secs = Instant::now().duration_since(e.last_frame_at).as_secs();
+        score_entry(e, stale_secs);
         e.dirty = true;
+    }
+
+    /// Mark a live entry dirty so SSE clients re-render it on the next tick
+    /// (e.g. after a command ack or assignment change).
+    pub fn mark_dirty(&self, participant_id: i64) {
+        let mut map = self.inner.write().expect("live lock poisoned");
+        if let Some(e) = map.get_mut(&participant_id) {
+            e.dirty = true;
+        }
+    }
+
+    /// Reset cumulative assignment reps and mark dirty when a new exercise is
+    /// assigned to this participant.
+    pub fn reset_assignment_reps(&self, participant_id: i64) {
+        let mut map = self.inner.write().expect("live lock poisoned");
+        if let Some(e) = map.get_mut(&participant_id) {
+            e.assignment_reps = None;
+            e.dirty = true;
+        }
+    }
+
+    /// Record the newest band-side timestamp folded into this entry.
+    pub fn set_last_frame_ts(&self, participant_id: i64, ts: i64) {
+        let mut map = self.inner.write().expect("live lock poisoned");
+        if let Some(e) = map.get_mut(&participant_id) {
+            e.last_frame_ts = Some(ts);
+        }
+    }
+
+    /// Add extra reps from earlier frames in a multi-frame packet.
+    pub fn add_assignment_reps(&self, participant_id: i64, extra_reps: i64) {
+        if extra_reps <= 0 {
+            return;
+        }
+        let mut map = self.inner.write().expect("live lock poisoned");
+        if let Some(e) = map.get_mut(&participant_id) {
+            e.assignment_reps = Some(e.assignment_reps.unwrap_or(0) + extra_reps);
+        }
     }
 
     pub fn get(&self, participant_id: i64) -> Option<LiveEntry> {
@@ -389,16 +439,80 @@ mod tests {
         assert_eq!(live.take_dirty(), vec![7], "fresh frames re-emit");
         assert!(live.take_dirty().is_empty());
     }
+
+    #[test]
+    fn ack_and_zone_bounds_preserve_stale_attention_weight() {
+        let live = LiveState::default();
+        let stale_at = Instant::now() - Duration::from_secs(25);
+        live.update_at(
+            7,
+            "P-0007",
+            Some(serde_json::json!({"hr": 100})),
+            None,
+            None,
+            None,
+            Some("call".to_string()),
+            None,
+            stale_at,
+        );
+        // Acking a call on a stale band must preserve the 0.4 stale weight.
+        assert!(live.ack_request(7));
+        let att = live.get(7).unwrap().attention;
+        assert!(
+            att >= 0.39,
+            "stale attention weight must survive ack_request, got {att}"
+        );
+        // Setting zone bounds on a stale band must also preserve stale weight.
+        live.set_zone_bounds(7, Some((60, 120)));
+        let att2 = live.get(7).unwrap().attention;
+        assert!(
+            att2 >= 0.39,
+            "stale attention weight must survive set_zone_bounds, got {att2}"
+        );
+    }
+
+    #[test]
+    fn call_does_not_downgrade_unacknowledged_urgent() {
+        let live = LiveState::default();
+        live.update(
+            7,
+            "P-0007",
+            Some(serde_json::json!({"hr": 110, "zone": "in"})),
+            None,
+            None,
+            None,
+            Some("urgent".to_string()),
+            None,
+        );
+        assert_eq!(live.get(7).unwrap().request.as_deref(), Some("urgent"));
+        // A subsequent "call" must not downgrade an unacknowledged "urgent".
+        live.update(
+            7,
+            "P-0007",
+            Some(serde_json::json!({"hr": 110, "zone": "in"})),
+            None,
+            None,
+            None,
+            Some("call".to_string()),
+            None,
+        );
+        let e = live.get(7).unwrap();
+        assert_eq!(e.request.as_deref(), Some("urgent"));
+        assert!(e.attention >= 0.89, "urgent score preserved, got {}", e.attention);
+    }
 }
 
 /// Fold one stored packet into live state (shared by HTTP + WS ingest).
 /// Unlinked packets never reach here; missing participant rows are skipped.
+/// Returns the open session's target zone bounds for this participant (if any)
+/// so the caller can derive effective zones for cue dispatch without a second
+/// DB query.
 pub async fn record_packet(
     pool: &sqlx::PgPool,
     live: &LiveState,
     participant_id: i64,
     packet: &FramesPacket,
-) {
+) -> Option<(i64, i64)> {
     let code: Option<String> =
         sqlx::query_scalar("SELECT code FROM participants WHERE id=$1")
             .bind(participant_id)
@@ -407,7 +521,7 @@ pub async fn record_packet(
             .ok()
             .flatten()
             .flatten();
-    let Some(code) = code else { return };
+    let Some(code) = code else { return None };
     // Target zone for the open session: a band that has not received
     // `set_zone` omits the word, and the server derives it from this.
     let bounds: Option<(i32, i32)> = sqlx::query_as(
@@ -422,13 +536,18 @@ pub async fn record_packet(
     .await
     .ok()
     .flatten();
+    let bounds_i64 = bounds.map(|(lo, hi)| (i64::from(lo), i64::from(hi)));
     let mut activity = None;
     let mut location = None;
     let mut battery = None;
     let mut rpe = None;
     let mut request: Option<String> = None;
     let mut resting: Option<bool> = None;
+    let mut total_packet_reps = 0i64;
+    let mut last_activity_reps = 0i64;
+    let mut max_ts: Option<i64> = None;
     for f in &packet.frames {
+        max_ts = Some(max_ts.map_or(f.ts, |m| m.max(f.ts)));
         if let Some(a) = &f.activity {
             let mut v = serde_json::to_value(a).unwrap_or(serde_json::Value::Null);
             if let Some(b) = f.battery {
@@ -438,10 +557,22 @@ pub async fn record_packet(
                 rpe = Some(r);
             }
             if let Some(req) = a.request.as_deref() {
-                request = Some(req.to_string());
+                if request.as_deref() != Some("urgent") || req == "urgent" {
+                    request = Some(req.to_string());
+                }
             }
             if a.resting.is_some() {
                 resting = a.resting;
+            }
+            if let Some(reps) = a.reps {
+                if reps > 0 {
+                    total_packet_reps += reps;
+                    last_activity_reps = reps;
+                } else {
+                    last_activity_reps = 0;
+                }
+            } else {
+                last_activity_reps = 0;
             }
             activity = Some(v);
         }
@@ -462,10 +593,17 @@ pub async fn record_packet(
         request,
         resting,
     );
+    // `update` already folded the final activity's reps; add any earlier
+    // frames in this batch so multi-frame packets don't under-count.
+    let earlier_reps = total_packet_reps - last_activity_reps;
+    if earlier_reps > 0 {
+        live.add_assignment_reps(participant_id, earlier_reps);
+    }
+    if let Some(ts) = max_ts {
+        live.set_last_frame_ts(participant_id, ts);
+    }
     // After the update, so the entry exists: this re-scores with the derived
     // zone when the bounds are new, and is a no-op when they are unchanged.
-    live.set_zone_bounds(
-        participant_id,
-        bounds.map(|(lo, hi)| (i64::from(lo), i64::from(hi))),
-    );
+    live.set_zone_bounds(participant_id, bounds_i64);
+    bounds_i64
 }

@@ -81,7 +81,7 @@ Ingest semantics: resolve `participant_id` (active link, nullable) + `session_id
 Sent when instructor assigns/zones or scorer sees over-zone. Device replies `command_ack`; unknown `cmd` → `ignored`.
 
 - `set_zone`: `{ "type":"command","cmd_id":1,"cmd":"set_zone","low_bpm":96,"high_bpm":120 }` — store zone; set `activity.zone` (`below|in|above`); may fire local over-zone cue.
-- `set_exercise`: `{ "type":"command","cmd_id":2,"cmd":"set_exercise","exercise":"goblet_squat","category":"squat_lunge","target_reps":15 }` (`target_reps` optional) — switch rep/quality algorithm; short "new assignment" cue.
+- `set_exercise`: `{ "type":"command","cmd_id":2,"cmd":"set_exercise","exercise":"goblet_squat","category":"squat_lunge","tracking":"reps","target_reps":15 }` (`tracking` and `target_reps` optional) — switch rep/quality algorithm; short "new assignment" cue.
 - `cue`: `{ "type":"command","cmd_id":3,"cmd":"cue","kind":"over_zone|assignment|ease_off" }` — LED/haptic only.
 - `command_ack.status`: `applied` acted, `ignored` unknown cmd, `error` failed.
 
@@ -123,10 +123,10 @@ HTML pages are server-rendered with Askama + htmx (SSE ext) + Tailwind CSS for s
 - Auth: instructor. Body `{ block: "warmup|cardio|strength|cooldown" }`. Updates `sessions.block`. `400` bad value.
 
 ### `POST /participants/{id}/assign`
-- Auth: instructor. Body `{ exercise: "goblet_squat|cardio|...", category?: "...", target_reps?: int, target_note?: "stay in zone 12 min" }`. Appends `assignments` row (`assigned_by`, `assigned_at=now()`). Requires open session (uses its id). Dispatches `set_exercise` command (WS live or BLE-queued). Returns updated row fragment. `404` participant, `400` missing exercise.
+- Auth: instructor. Body `{ exercise: "goblet_squat|cardio|...", category?: "squat_lunge|push|pull|hinge|core|carry|mobility|stretch|cardio", tracking?: "reps|hold|timed|none", target_reps?: int, target_note?: "stay in zone 12 min" }`. Appends `assignments` row (`assigned_by`, `assigned_at=now()`). Requires open session (uses its id). Dispatches `set_exercise` command (WS live or BLE-queued). Returns updated row fragment. `404` participant, `400` missing exercise.
 
 ### `POST /sessions/{id}/assignments/bulk`
-- Auth: instructor. Group assign (Product §4.3: apply to a group, then override per-person). Body `{ participant_ids: [7,9,12], exercise: "...", category?: "...", target_reps?: int, target_note?: "..." }` (1–30 ids, must all belong to open session scope; `400` on empty/oversize/unknown id).
+- Auth: instructor. Group assign (Product §4.3: apply to a group, then override per-person). Body `{ participant_ids: [7,9,12], exercise: "...", category?: "...", tracking?: "reps|hold|timed|none", target_reps?: int, target_note?: "..." }` (1–30 ids, must all belong to open session scope; `400` on empty/oversize/unknown id).
 - Semantics: one txn appending one `assignments` row per id with the same `assigned_by/assigned_at`; dispatches one `set_exercise` command per device (live WS or BLE-queued; per-device failures do not roll back stored rows — response reports `acked: [...], queued: [...]`).
 - Response `200`: `{ "session_id":3, "exercise":"...", "assigned": 12, "queued": 2 }` or HTML fragment for htmx grid refresh. `404` session, `409` session already ended.
 

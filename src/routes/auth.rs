@@ -221,7 +221,7 @@ pub async fn login(
     };
     let username = f.username.clone();
     let has_ip = headers.contains_key("x-forwarded-for");
-    if !state.limiter.check(auth_limit_key(&f.username, &headers)) {
+    if !state.auth_limiter.check(auth_limit_key(&f.username, &headers)) {
         tracing::warn!(username = %username, has_ip, "login rejected: rate_limited");
         return Ok(login_failure(
             &headers,
@@ -323,7 +323,7 @@ pub async fn register(
     headers: HeaderMap,
     EnvelopeJson(b): EnvelopeJson<AuthBody>,
 ) -> Result<Response, AppError> {
-    if !state.limiter.check(auth_limit_key(&b.username, &headers)) {
+    if !state.auth_limiter.check(auth_limit_key(&b.username, &headers)) {
         tracing::warn!(username = %b.username, "register rejected: rate_limited");
         return Err(AppError::RateLimited(
             "too many attempts — wait a moment".to_string(),
@@ -410,7 +410,7 @@ pub async fn app_login(
     headers: HeaderMap,
     EnvelopeJson(b): EnvelopeJson<AuthBody>,
 ) -> Result<Response, AppError> {
-    if !state.limiter.check(auth_limit_key(&b.username, &headers)) {
+    if !state.auth_limiter.check(auth_limit_key(&b.username, &headers)) {
         tracing::warn!(username = %b.username, "app_login rejected: rate_limited");
         return Err(AppError::RateLimited(
             "too many attempts — wait a moment".to_string(),

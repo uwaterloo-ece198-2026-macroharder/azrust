@@ -234,6 +234,7 @@ async fn grid_needs_instructor_and_shows_live() {
         .fetch_one(&pool).await.map(|r| r.get::<i64, _>("id")).unwrap();
     let dev: i64 = sqlx::query("SELECT id FROM devices WHERE hw_id=$1").bind(hw)
         .fetch_one(&pool).await.map(|r| r.get::<i64, _>("id")).unwrap();
+    sqlx::query("DELETE FROM records WHERE device_id=$1").bind(dev).execute(&pool).await.unwrap();
     sqlx::query("DELETE FROM device_links WHERE device_id=$1 OR participant_id=$2")
         .bind(dev).bind(pid).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO device_links (device_id, participant_id) VALUES ($1,$2)")
@@ -306,6 +307,11 @@ async fn metrics_panel_reports_live_and_session_numbers() {
         .fetch_one(&pool)
         .await
         .map(|r| r.get::<i64, _>("id"))
+        .unwrap();
+    sqlx::query("DELETE FROM records WHERE device_id=$1")
+        .bind(dev)
+        .execute(&pool)
+        .await
         .unwrap();
     sqlx::query("DELETE FROM device_links WHERE device_id=$1 OR participant_id=$2")
         .bind(dev)
@@ -400,6 +406,11 @@ async fn instructor_can_acknowledge_a_help_request() {
         .fetch_one(&pool)
         .await
         .map(|r| r.get::<i64, _>("id"))
+        .unwrap();
+    sqlx::query("DELETE FROM records WHERE device_id=$1")
+        .bind(dev)
+        .execute(&pool)
+        .await
         .unwrap();
     sqlx::query("DELETE FROM device_links WHERE device_id=$1 OR participant_id=$2")
         .bind(dev)
@@ -730,6 +741,11 @@ async fn card_derives_the_zone_when_the_band_omits_it() {
         .fetch_one(&pool)
         .await
         .map(|r| r.get::<i64, _>("id"))
+        .unwrap();
+    sqlx::query("DELETE FROM records WHERE device_id=$1")
+        .bind(dev)
+        .execute(&pool)
+        .await
         .unwrap();
     sqlx::query("DELETE FROM device_links WHERE device_id=$1 OR participant_id=$2")
         .bind(dev)

@@ -25,6 +25,8 @@ pub struct ParticipantSummary {
     pub avg_hr: Option<f64>,
     pub time_in_zone_s: ZoneTime,
     pub total_reps: i64,
+    /// Hold/carry seconds over the session (band `activity.timed_s`).
+    pub total_timed_s: f64,
     pub avg_quality: QualityAvg,
     pub rpe: RpeInfo,
     pub battery_low: bool,
@@ -119,7 +121,17 @@ pub async fn session_summary(pool: &sqlx::PgPool, sid: i64) -> Result<SessionSum
             exercise,
             target_reps: target_reps.map(i64::from),
         });
-        participants.push(summarize(pid, &code, &recs, assigned));
+        let zone_bounds: Option<(i64, i64)> = sqlx::query_as::<_, (i32, i32)>(
+            "SELECT low_bpm, high_bpm FROM session_zones
+             WHERE session_id = $1 AND participant_id = $2",
+        )
+        .bind(sid)
+        .bind(pid)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?
+        .map(|(lo, hi)| (i64::from(lo), i64::from(hi)));
+        participants.push(summarize(pid, &code, &recs, assigned, zone_bounds));
     }
     Ok(SessionSummary {
         session_id: sid,
@@ -132,10 +144,12 @@ fn summarize(
     code: &str,
     recs: &[Rec],
     assigned: Option<Assigned>,
+    zone_bounds: Option<(i64, i64)>,
 ) -> ParticipantSummary {
     let mut hrs = Vec::new();
     let mut zone = ZoneTime::default();
     let mut total_reps = 0i64;
+    let mut total_timed_s = 0f64;
     let mut cons = Vec::new();
     let mut rom = Vec::new();
     let mut smooth = Vec::new();
@@ -158,7 +172,7 @@ fn summarize(
         frames += 1;
         let d = &r.data;
         let secs = i64::from(r.dur_ms) / 1000;
-        match d.get("zone").and_then(|z| z.as_str()) {
+        match crate::scorer::effective_zone_value(d, zone_bounds) {
             Some("below") => zone.below += secs,
             Some("above") => zone.above += secs,
             Some("in") => zone.in_zone += secs,
@@ -169,6 +183,9 @@ fn summarize(
         }
         if let Some(r) = d.get("reps").and_then(|v| v.as_i64()) {
             total_reps += r;
+        }
+        if let Some(t) = d.get("timed_s").and_then(|v| v.as_f64()) {
+            total_timed_s += t;
         }
         if let Some(q) = d.get("quality").and_then(crate::quality::Quality::from_json) {
             cons.push(q.consistency);
@@ -208,6 +225,7 @@ fn summarize(
         avg_hr: mean(&hrs),
         time_in_zone_s: zone,
         total_reps,
+        total_timed_s,
         avg_quality: QualityAvg {
             consistency: mean(&cons),
             rom: mean(&rom),
@@ -242,7 +260,8 @@ pub fn advisories(sum: &SessionSummary) -> Vec<String> {
                 p.urgents,
                 if p.urgents == 1 { "" } else { "s" }
             ));
-        } else if p.calls > 0 {
+        }
+        if p.calls > 0 {
             out.push(format!(
                 "{} called for help ({}x)",
                 p.code, p.calls
@@ -272,10 +291,10 @@ pub fn advisories(sum: &SessionSummary) -> Vec<String> {
                 out.push(format!("{} did {d} assigned reps", p.code));
             }
         }
-        let qdrop = [p.avg_quality.consistency, p.avg_quality.rom, p.avg_quality.smoothness]
-            .iter()
-            .flatten()
-            .any(|q| *q < crate::scorer::QUALITY_CHECK_BELOW);
+        let qdrop = p
+            .avg_quality
+            .overall
+            .is_some_and(|q| q < crate::scorer::QUALITY_CHECK_BELOW);
         if qdrop && p.frames >= 2 {
             out.push(format!(
                 "{} movement quality needs a check",
@@ -304,6 +323,18 @@ mod logic_tests {
     }
 
     #[test]
+    fn summary_sums_timed_seconds() {
+        let mut a = activity("in", 0, 0.9, None);
+        a.data["timed_s"] = 4.5.into();
+        let mut b = activity("in", 0, 0.9, None);
+        b.data["timed_s"] = 3.0.into();
+        let c = activity("in", 2, 0.9, None); // a rep window carries none
+        let s = summarize(7, "P-1", &[a, b, c], None, None);
+        assert!((s.total_timed_s - 7.5).abs() < 1e-9, "got {}", s.total_timed_s);
+        assert_eq!(s.total_reps, 2);
+    }
+
+    #[test]
     fn summary_folds_zones_reps_and_rpe() {
         let recs = vec![
             activity("below", 1, 0.9, None),
@@ -317,6 +348,7 @@ mod logic_tests {
                 exercise: "x".into(),
                 target_reps: Some(10),
             }),
+            None,
         );
         assert_eq!(s.time_in_zone_s.below, 5);
         assert_eq!(s.time_in_zone_s.above, 5);
@@ -335,9 +367,50 @@ mod logic_tests {
             activity("in", 1, 0.9, None),
             activity("in", 1, 0.9, Some(7)),
         ];
-        let s = summarize(7, "P-1", &recs, None);
+        let s = summarize(7, "P-1", &recs, None, None);
         assert_eq!(s.rpe.count, 3);
         assert_eq!(s.rpe.max, Some(8));
         assert_eq!(s.rpe.last, Some(7));
+    }
+
+    #[test]
+    fn summary_derives_zone_from_bounds_when_omitted() {
+        let rec = |hr: i64| Rec {
+            typ: "activity".to_string(),
+            dur_ms: 5000,
+            data: serde_json::json!({"hr": hr, "reps": 1}),
+        };
+        let recs = vec![rec(55), rec(95), rec(135)];
+        let s = summarize(7, "P-1", &recs, None, Some((60, 120)));
+        assert_eq!(s.time_in_zone_s.below, 5);
+        assert_eq!(s.time_in_zone_s.in_zone, 5);
+        assert_eq!(s.time_in_zone_s.above, 5);
+    }
+
+    #[test]
+    fn advisories_show_both_urgent_and_call_and_align_quality_threshold() {
+        let mut r1 = activity("in", 1, 0.9, None);
+        r1.data["request"] = "urgent".into();
+        let mut r2 = activity("in", 1, 0.9, None);
+        r2.data["request"] = "call".into();
+        // consistency 0.55, rom 0.9, smoothness 0.9 => geometric mean ~0.76 >= 0.6
+        r1.data["quality"] =
+            serde_json::json!({"consistency": 0.55, "rom": 0.9, "smoothness": 0.9});
+        r2.data["quality"] =
+            serde_json::json!({"consistency": 0.55, "rom": 0.9, "smoothness": 0.9});
+        let p = summarize(7, "P-7", &[r1, r2], None, None);
+        let adv = advisories(&SessionSummary {
+            session_id: 1,
+            participants: vec![p],
+        });
+        assert!(adv.iter().any(|h| h.contains("urgent")), "urgent shown: {adv:?}");
+        assert!(
+            adv.iter().any(|h| h.contains("called for help")),
+            "call shown too: {adv:?}"
+        );
+        assert!(
+            !adv.iter().any(|h| h.contains("movement quality")),
+            "overall >= 0.6 must not trigger advisory: {adv:?}"
+        );
     }
 }

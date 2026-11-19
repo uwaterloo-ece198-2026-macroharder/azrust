@@ -8,12 +8,12 @@
     </head>
     <body>
         {% include "_header.html" %}
-        <main class="max-w-3xl mx-auto p-4">
+        <main class="max-w-4xl mx-auto px-[12px] py-4">
             <h1>Sessions</h1>
             {% if let Some(sid) = open_sid %}
             <div class="advisory" role="status">Session #{{ sid }} is already in progress — <a href="/">open the live grid</a> to end it before starting a new one.</div>
             {% endif %}
-            <form method="post" action="/sessions">
+            <form class="session-start-form" method="post" action="/sessions">
                 <!-- Disabled (natively, so no-JS too) while a session is open:
                      the server still 409s as a backstop for races. -->
                 <fieldset {% if open_sid.is_some() %}disabled{% endif %} class="contents">

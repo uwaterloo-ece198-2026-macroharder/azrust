@@ -57,9 +57,17 @@ pub async fn records(
     let to_ts = chrono::DateTime::from_timestamp_millis(to_ms)
         .ok_or_else(|| AppError::BadRequest("bad to".to_string()))?;
     let rows: Vec<(i64, i64, i64, i32, i16, String, serde_json::Value)> = sqlx::query_as(
-        "SELECT seq, boot_id, (extract(epoch from ts) * 1000)::bigint, dur_ms, schema_version, type, data
-         FROM records WHERE participant_id = $1 AND ts >= $2 AND ts <= $3
-         AND ($4::text IS NULL OR type = $4) ORDER BY ts ASC LIMIT $5",
+        "SELECT seq, boot_id, ts_ms, dur_ms, schema_version, type, data
+         FROM (
+             SELECT seq, boot_id, (extract(epoch from ts) * 1000)::bigint AS ts_ms,
+                    dur_ms, schema_version, type, data, ts
+             FROM records
+             WHERE participant_id = $1 AND ts >= $2 AND ts <= $3
+               AND ($4::text IS NULL OR type = $4)
+             ORDER BY ts DESC, seq DESC
+             LIMIT $5
+         ) sub
+         ORDER BY ts ASC, seq ASC",
     )
     .bind(pid)
     .bind(from_ts)
@@ -174,7 +182,7 @@ pub async fn export(
                 "total_reps", "avg_consistency", "avg_rom", "avg_smoothness", "rpe_count",
                 "rpe_max", "rpe_last", "battery_low", "calls", "urgents", "resting_windows",
                 "assigned_exercise", "assigned_target",
-                "done_vs_assigned",
+                "done_vs_assigned", "total_timed_s",
             ])
             .map_err(|e| AppError::Internal(e.to_string()))?;
             for p in &sum.participants {
@@ -205,6 +213,7 @@ pub async fn export(
                         .map(|v| v.to_string())
                         .unwrap_or_default(),
                     p.done_vs_assigned.clone().unwrap_or_default(),
+                    format!("{:.1}", p.total_timed_s),
                 ])
                 .map_err(|e| AppError::Internal(e.to_string()))?;
             }

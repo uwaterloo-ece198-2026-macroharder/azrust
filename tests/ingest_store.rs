@@ -55,6 +55,7 @@ fn frame(seq: i64, with_location: bool) -> Frame {
             resting: None,
             request: None,
             alg: None,
+            timed_s: None,
             quality: None,
         }),
         location: with_location.then(|| Location {

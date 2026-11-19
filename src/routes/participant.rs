@@ -63,10 +63,18 @@ pub async fn my_assignment(
     auth: AppAuth,
 ) -> Result<Response, AppError> {
     let pid = participant_id(&state.pool, auth.user_id).await?;
-    let assignment: Option<(String, Option<String>, Option<i32>, Option<String>, chrono::DateTime<chrono::Utc>)> =
+    #[allow(clippy::type_complexity)]
+    let assignment: Option<(
+        String,
+        Option<String>,
+        Option<String>,
+        Option<i32>,
+        Option<String>,
+        chrono::DateTime<chrono::Utc>,
+    )> =
         match pid {
             Some(pid) => sqlx::query_as(
-                "SELECT exercise, category, target_reps, target_note, assigned_at
+                "SELECT exercise, category, tracking, target_reps, target_note, assigned_at
                  FROM assignments WHERE participant_id = $1
                  AND session_id = (SELECT id FROM sessions WHERE ended_at IS NULL LIMIT 1)
                  ORDER BY assigned_at DESC LIMIT 1",
@@ -78,10 +86,11 @@ pub async fn my_assignment(
             None => None,
         };
     match assignment {
-        Some((exercise, category, target_reps, target_note, assigned_at)) => {
+        Some((exercise, category, tracking, target_reps, target_note, assigned_at)) => {
             Ok(Json(serde_json::json!({
                 "exercise": exercise,
                 "category": category,
+                "tracking": tracking,
                 "target_reps": target_reps,
                 "target_note": target_note,
                 "assigned_at": assigned_at,
@@ -114,7 +123,7 @@ pub async fn link(
         return Err(AppError::BadRequest("no participant profile".to_string()));
     };
     let linked_at = insert_link(&state.pool, device_id, pid).await?;
-    super::admin::queue_current_block(&state.pool, &state.registry, device_id).await;
+    super::admin::queue_current_block(&state.pool, &state.registry, device_id, pid).await;
     tracing::info!(username = %auth.username, device_id, pid, "device linked");
     Ok((
         StatusCode::CREATED,

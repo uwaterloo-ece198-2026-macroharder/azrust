@@ -10,7 +10,13 @@ pub struct CardData {
     pub hr: Option<i64>,
     pub zone: Option<String>,
     pub reps: Option<i64>,
+    /// Cumulative reps since the active assignment (or live-accumulated reps).
+    pub cum_reps: Option<i64>,
     pub intensity: Option<f64>,
+    /// True when the latest activity carried `intensity` or `alg` (band worn,
+    /// IMU active). When `hr` is missing and this is false, the band is likely
+    /// off-body rather than suffering weak PPG skin contact.
+    pub has_motion_or_alg: bool,
     /// All three subscores, or none. The aggregate is derived here rather than
     /// stored, so no caller can hold a differently-computed one.
     pub quality: Option<crate::quality::Quality>,
@@ -20,7 +26,13 @@ pub struct CardData {
     pub resting: Option<bool>,
     pub stale_secs: u64,
     pub exercise: Option<String>,
+    pub category: Option<String>,
+    pub tracking: Option<String>,
     pub target_reps: Option<i64>,
+    pub target_note: Option<String>,
+    /// Hold/carry seconds summed over the current assignment (band
+    /// `activity.timed_s`). None when the band sent none.
+    pub timed_s: Option<f64>,
     pub zone_low: Option<i64>,
     pub zone_high: Option<i64>,
 }
@@ -35,13 +47,47 @@ pub async fn card_data(pool: &sqlx::PgPool, e: &LiveEntry) -> CardData {
             .ok()
             .flatten()
             .flatten();
-    let (exercise, target_reps, zone_low, zone_high) = match session {
+    #[allow(clippy::type_complexity)]
+    let (
+        exercise,
+        category,
+        tracking,
+        target_reps,
+        target_note,
+        timed_s,
+        db_cum_reps,
+        zone_low,
+        zone_high,
+    ) = match session {
         Some(sid) => {
             // NOTE: INTEGER columns decode to i32, never i64.
-            let a: Option<(String, Option<i32>)> = sqlx::query_as(
-                "SELECT exercise, target_reps FROM assignments
-                 WHERE session_id = $1 AND participant_id = $2
-                 ORDER BY assigned_at DESC LIMIT 1",
+            // timed_s and cum_reps sum the windows received since this
+            // assignment was made. received_at is server time, like
+            // assigned_at, so band clock skew cannot pull old windows in.
+            #[allow(clippy::type_complexity)]
+            let a: Option<(
+                String,
+                Option<String>,
+                Option<String>,
+                Option<i32>,
+                Option<String>,
+                Option<f64>,
+                Option<i64>,
+            )> = sqlx::query_as(
+                "SELECT a.exercise, a.category, a.tracking, a.target_reps, a.target_note,
+                        (SELECT SUM((r.data->>'timed_s')::float8) FROM records r
+                          WHERE r.participant_id = a.participant_id
+                            AND r.session_id = a.session_id
+                            AND r.type = 'activity'
+                            AND r.received_at >= a.assigned_at),
+                        (SELECT SUM((r.data->>'reps')::bigint) FROM records r
+                          WHERE r.participant_id = a.participant_id
+                            AND r.session_id = a.session_id
+                            AND r.type = 'activity'
+                            AND r.received_at >= a.assigned_at)
+                 FROM assignments a
+                 WHERE a.session_id = $1 AND a.participant_id = $2
+                 ORDER BY a.assigned_at DESC LIMIT 1",
             )
             .bind(sid)
             .bind(e.participant_id)
@@ -59,15 +105,27 @@ pub async fn card_data(pool: &sqlx::PgPool, e: &LiveEntry) -> CardData {
             .await
             .ok()
             .flatten();
-            let (exercise, target_reps) = a
-                .map(|(ex, tr)| (Some(ex), tr.map(i64::from)))
-                .unwrap_or((None, None));
+            let (exercise, category, tracking, target_reps, target_note, timed_s, db_cum_reps) = a
+                .map(|(ex, cat, trk, tr, note, ts, reps)| {
+                    (Some(ex), cat, trk, tr.map(i64::from), note, ts, reps)
+                })
+                .unwrap_or((None, None, None, None, None, None, None));
             let (zone_low, zone_high) = z
                 .map(|(lo, hi)| (Some(i64::from(lo)), Some(i64::from(hi))))
                 .unwrap_or((None, None));
-            (exercise, target_reps, zone_low, zone_high)
+            (
+                exercise,
+                category,
+                tracking,
+                target_reps,
+                target_note,
+                timed_s,
+                db_cum_reps,
+                zone_low,
+                zone_high,
+            )
         }
-        None => (None, None, None, None),
+        None => (None, None, None, None, None, None, None, None, None),
     };
     let a = e.activity.as_ref();
     // Straight from the one parser, never a local mean: a second aggregation
@@ -77,14 +135,16 @@ pub async fn card_data(pool: &sqlx::PgPool, e: &LiveEntry) -> CardData {
         .and_then(|v| v.get("quality"))
         .and_then(crate::quality::Quality::from_json);
     let hr = a.and_then(|v| v.get("hr")).and_then(|v| v.as_i64());
+    let intensity = a.and_then(|v| v.get("intensity")).and_then(|v| v.as_f64());
+    let has_motion_or_alg = intensity.is_some()
+        || a.and_then(|v| v.get("alg"))
+            .is_some_and(|v| !v.is_null());
+    let bounds = zone_low.zip(zone_high).or(e.zone_bounds);
     // The band omits `zone` until it has received `set_zone`; derive it from
     // the HR and the bounds we already hold rather than telling the instructor
     // "no zone" next to a zone range we just printed (protocol §2.2).
-    let zone = a
-        .and_then(|v| v.get("zone"))
-        .and_then(|v| v.as_str())
-        .map(str::to_string)
-        .or_else(|| crate::scorer::zone_word(hr, zone_low, zone_high).map(str::to_string));
+    let zone = crate::scorer::effective_zone(&e.activity, bounds).map(str::to_string);
+    let cum_reps = db_cum_reps.or(e.assignment_reps);
     CardData {
         pid: e.participant_id,
         code: e.code.clone(),
@@ -92,7 +152,9 @@ pub async fn card_data(pool: &sqlx::PgPool, e: &LiveEntry) -> CardData {
         hr,
         zone,
         reps: a.and_then(|v| v.get("reps")).and_then(|v| v.as_i64()),
-        intensity: a.and_then(|v| v.get("intensity")).and_then(|v| v.as_f64()),
+        cum_reps,
+        intensity,
+        has_motion_or_alg,
         quality,
         battery: e.battery,
         rpe: e.rpe,
@@ -109,10 +171,42 @@ pub async fn card_data(pool: &sqlx::PgPool, e: &LiveEntry) -> CardData {
             .duration_since(e.last_frame_at)
             .as_secs(),
         exercise,
+        category,
+        tracking,
         target_reps,
+        target_note,
+        timed_s,
         zone_low,
         zone_high,
     }
+}
+
+/// Latest `command_ack` copy for a participant's linked band, if the ack
+/// matches the most recent command dispatched to it.
+pub async fn latest_ack_note(
+    pool: &sqlx::PgPool,
+    registry: &crate::commands::CmdRegistry,
+    participant_id: i64,
+) -> Option<&'static str> {
+    let dev: i64 = sqlx::query_scalar(
+        "SELECT device_id FROM device_links WHERE participant_id = $1 AND unlinked_at IS NULL",
+    )
+    .bind(participant_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()?;
+    match registry.latest_ack_status(dev)? {
+        crate::protocol::CommandAckStatus::Applied => Some("acked applied"),
+        crate::protocol::CommandAckStatus::Ignored => Some("command ignored"),
+        crate::protocol::CommandAckStatus::Error => Some("command error"),
+    }
+}
+
+/// Whole seconds as m:ss, e.g. 65 -> "1:05".
+pub fn mmss(secs: f64) -> String {
+    let s = secs.max(0.0).round() as u64;
+    format!("{}:{:02}", s / 60, s % 60)
 }
 
 #[derive(Template)]
@@ -127,6 +221,10 @@ struct CardTemplate {
     zone_class: &'static str,
     zone_icon: &'static str,
     zone_label: String,
+    zone_key: String,
+    is_resting: bool,
+    is_stale: bool,
+    request_kind: String,
     request_class: &'static str,
     request_banner: String,
     /// A latched call/urgent is the only state that renders the "handled"
@@ -144,6 +242,13 @@ struct CardTemplate {
     quality_title: String,
     assign: String,
     zone_range: String,
+    zone_low_val: String,
+    zone_high_val: String,
+    exercise_val: String,
+    category_val: String,
+    tracking_val: String,
+    target_reps_val: String,
+    target_note_val: String,
     battery_class: &'static str,
     battery: String,
     stale_class: &'static str,
@@ -212,6 +317,7 @@ fn render_inner(d: &CardData, cmd_status: Option<&str>, oob: bool) -> String {
         Some("in") => ("zone-in", "●", "in zone".to_string()),
         Some("above") => ("zone-above", "▲", "above zone".to_string()),
         _ if d.hr.is_some() => ("zone-weak", "○", "no zone".to_string()),
+        _ if !d.has_motion_or_alg => ("zone-weak", "○", "off-body".to_string()),
         _ => ("zone-weak", "○", "signal weak".to_string()),
     };
     let hr = d.hr.map(|h| h.to_string()).unwrap_or_else(|| "—".to_string());
@@ -222,11 +328,15 @@ fn render_inner(d: &CardData, cmd_status: Option<&str>, oob: bool) -> String {
     };
     let (request_class, request_banner) = request_banner(d.request.as_deref());
     let mut parts = Vec::new();
-    if let Some(r) = d.reps {
-        parts.push(format!("reps {r}"));
+    if let Some(r) = d.cum_reps.or(d.reps) {
+        if let Some(t) = d.target_reps {
+            parts.push(format!("{r}/{t} reps"));
+        } else {
+            parts.push(format!("{r} reps"));
+        }
     }
-    if d.resting == Some(true) {
-        parts.push("😴 resting".to_string());
+    if let Some(t) = d.timed_s {
+        parts.push(format!("time {}", mmss(t)));
     }
 
     // Activity: 0-1 motion volume. Below the idle threshold it is not just
@@ -301,6 +411,10 @@ fn render_inner(d: &CardData, cmd_status: Option<&str>, oob: bool) -> String {
         zone_class,
         zone_icon,
         zone_label,
+        zone_key: d.zone.clone().unwrap_or_default(),
+        is_resting: d.resting == Some(true),
+        is_stale: d.stale_secs >= crate::scorer::STALE_AFTER_SECS,
+        request_kind: d.request.clone().unwrap_or_default(),
         request_class,
         request_banner,
         has_request: d.request.is_some(),
@@ -316,6 +430,13 @@ fn render_inner(d: &CardData, cmd_status: Option<&str>, oob: bool) -> String {
         quality_title,
         assign,
         zone_range,
+        zone_low_val: d.zone_low.map(|v| v.to_string()).unwrap_or_default(),
+        zone_high_val: d.zone_high.map(|v| v.to_string()).unwrap_or_default(),
+        exercise_val: d.exercise.clone().unwrap_or_default(),
+        category_val: d.category.clone().unwrap_or_default(),
+        tracking_val: d.tracking.clone().unwrap_or_default(),
+        target_reps_val: d.target_reps.map(|v| v.to_string()).unwrap_or_default(),
+        target_note_val: d.target_note.clone().unwrap_or_default(),
         battery_class,
         battery,
         stale_class,
@@ -361,10 +482,16 @@ pub async fn ranked_list(pool: &sqlx::PgPool, live: &crate::live::LiveState) -> 
     let mut out = Vec::with_capacity(entries.len());
     for e in &entries {
         let stale_secs = now.duration_since(e.last_frame_at).as_secs();
+        let d = card_data(pool, e).await;
         let mut input = crate::scorer::from_activity(&e.activity, stale_secs);
         // The latched request outlives its single activity object.
         input.request = e.request.as_deref().or(input.request);
         input.resting = e.resting.or(input.resting);
+        // Derive zone from session_zones when the band omitted `zone` (C13).
+        input.zone = crate::scorer::effective_zone(
+            &e.activity,
+            d.zone_low.zip(d.zone_high).or(e.zone_bounds),
+        );
         let mut reasons: Vec<String> = crate::scorer::reasons(&input)
             .iter()
             .map(|s| s.to_string())
@@ -372,7 +499,6 @@ pub async fn ranked_list(pool: &sqlx::PgPool, live: &crate::live::LiveState) -> 
         if e.battery.is_some_and(|b| b <= 20) {
             reasons.push("low battery".to_string());
         }
-        let d = card_data(pool, e).await;
         out.push(RankedEntry {
             pid: e.participant_id,
             code: e.code.clone(),
@@ -385,27 +511,35 @@ pub async fn ranked_list(pool: &sqlx::PgPool, live: &crate::live::LiveState) -> 
     out
 }
 
+#[derive(Template)]
+#[template(path = "_header.html")]
+struct HeaderTemplate {
+    is_instructor: bool,
+}
+
 /// Minimal page shell (Dashboard Design pages get the full base.html later).
 /// Styling head is the shared templates/_tw.html partial and the nav bar
 /// the shared templates/_header.html partial (single source of truth with
-/// the Askama pages, embedded at compile time). `_tw.html` embeds raw via
-/// `include_str!` (never Askama-rendered here), so its `css_hash()` call is
-/// substituted by hand; `debug_assert`/test below guards the marker.
+/// the Askama pages).
 pub fn page_shell(title: &str, body: &str) -> String {
     const CSS_MARKER: &str = "{{ crate::assets::css_hash() }}";
     const TW_HEAD: &str = include_str!("../templates/_tw.html");
-    const APP_HEADER: &str = include_str!("../templates/_header.html");
     debug_assert!(
         TW_HEAD.contains(CSS_MARKER),
         "page_shell css marker out of sync with templates/_tw.html"
     );
     let tw_head = TW_HEAD.replace(CSS_MARKER, crate::assets::css_hash());
+    let app_header = HeaderTemplate {
+        is_instructor: true,
+    }
+    .render()
+    .unwrap_or_default();
     format!(
         "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"/>\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"/>\
          {tw_head}\
          <title>{title}</title></head>\
-         <body>{APP_HEADER}<main class=\"max-w-3xl mx-auto p-4\">{body}</main></body></html>"
+         <body>{app_header}<main class=\"max-w-3xl mx-auto p-4\">{body}</main></body></html>"
     )
 }
 
@@ -473,6 +607,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mmss_formats_hold_time() {
+        assert_eq!(super::mmss(0.0), "0:00");
+        assert_eq!(super::mmss(4.6), "0:05");
+        assert_eq!(super::mmss(65.0), "1:05");
+        assert_eq!(super::mmss(-3.0), "0:00");
+    }
+
+    #[test]
+    fn card_shows_hold_time_when_present() {
+        let mut d = card_with(Some(110), Some("in"));
+        d.timed_s = Some(42.0);
+        assert!(super::render_card(&d).contains("time 0:42"));
+        d.timed_s = None;
+        assert!(!super::render_card(&d).contains("time 0:"));
+    }
+
+    #[test]
     fn page_shell_links_compiled_css() {
         let html = page_shell("t", "<p>hi</p>");
         assert!(!html.contains("{{"), "unrendered template marker in page_shell");
@@ -490,7 +641,9 @@ mod tests {
             hr,
             zone: zone.map(str::to_string),
             reps: None,
+            cum_reps: None,
             intensity: None,
+            has_motion_or_alg: true,
             quality: None,
             battery: None,
             rpe: None,
@@ -498,7 +651,11 @@ mod tests {
             resting: None,
             stale_secs: 0,
             exercise: None,
+            category: None,
+            tracking: None,
             target_reps: None,
+            target_note: None,
+            timed_s: None,
             zone_low: None,
             zone_high: None,
         }
@@ -544,10 +701,26 @@ mod tests {
     }
 
     #[test]
-    fn missing_hr_is_weak_signal() {
-        // No reading at all: the badge really means weak signal.
+    fn missing_hr_is_weak_signal_when_worn_and_off_body_when_absent() {
+        // Worn band (motion/alg present) with no HR: weak PPG signal.
         let html = render_card(&card_with(None, None));
-        assert!(html.contains("signal weak"), "no HR cries weak signal:\n{html}");
+        assert!(html.contains("signal weak"), "no HR while worn cries weak signal:\n{html}");
+        // No HR, no intensity, no alg: off-body.
+        let mut off = card_with(None, None);
+        off.has_motion_or_alg = false;
+        let html_off = render_card(&off);
+        assert!(html_off.contains("off-body"), "absent HR+motion+alg renders off-body:\n{html_off}");
+        assert!(!html_off.contains("signal weak"), "off-body does not say signal weak:\n{html_off}");
+    }
+
+    #[test]
+    fn cumulative_reps_render_with_and_without_target() {
+        let mut c = card_with(Some(120), Some("in"));
+        c.cum_reps = Some(12);
+        c.target_reps = Some(15);
+        assert!(render_card(&c).contains("12/15 reps"));
+        c.target_reps = None;
+        assert!(render_card(&c).contains("12 reps"));
     }
 
     #[test]

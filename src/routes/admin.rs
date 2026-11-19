@@ -76,23 +76,69 @@ pub(crate) async fn insert_link(
         .map_err(|e| AppError::Internal(e.to_string()))
 }
 
-/// Queue the open session's current phase for a freshly linked band, so a
-/// mid-session band swap learns the block without waiting for the next tap.
+/// Queue the open session's current phase, target zone, and active assignment
+/// for a freshly linked band, so a mid-session band swap learns the full state
+/// without waiting for the instructor to re-send each one.
 /// No-op when no session is open; never fails the link itself.
 pub(crate) async fn queue_current_block(
     pool: &sqlx::PgPool,
     registry: &crate::commands::CmdRegistry,
     device_id: i64,
+    participant_id: i64,
 ) {
-    let block: Option<String> =
-        sqlx::query_scalar("SELECT block FROM sessions WHERE ended_at IS NULL LIMIT 1")
+    let session: Option<(i64, Option<String>)> =
+        sqlx::query_as("SELECT id, block FROM sessions WHERE ended_at IS NULL LIMIT 1")
             .fetch_optional(pool)
             .await
             .ok()
-            .flatten()
             .flatten();
+    let Some((sid, block)) = session else {
+        return;
+    };
     if let Some(block) = block {
         registry.dispatch(device_id, crate::protocol::Command::SetBlock { block });
+    }
+    let zone: Option<(i32, i32)> = sqlx::query_as(
+        "SELECT low_bpm, high_bpm FROM session_zones
+          WHERE session_id = $1 AND participant_id = $2",
+    )
+    .bind(sid)
+    .bind(participant_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    if let Some((low_bpm, high_bpm)) = zone {
+        registry.dispatch(
+            device_id,
+            crate::protocol::Command::SetZone {
+                low_bpm: i64::from(low_bpm),
+                high_bpm: i64::from(high_bpm),
+            },
+        );
+    }
+    #[allow(clippy::type_complexity)]
+    let assign: Option<(String, Option<String>, Option<String>, Option<i32>)> = sqlx::query_as(
+        "SELECT exercise, category, tracking, target_reps FROM assignments
+          WHERE session_id = $1 AND participant_id = $2
+          ORDER BY assigned_at DESC LIMIT 1",
+    )
+    .bind(sid)
+    .bind(participant_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    if let Some((exercise, category, tracking, target_reps)) = assign {
+        registry.dispatch(
+            device_id,
+            crate::protocol::Command::SetExercise {
+                exercise,
+                category,
+                tracking,
+                target_reps: target_reps.map(i64::from),
+            },
+        );
     }
 }
 
@@ -172,7 +218,7 @@ pub async fn links(
         return Err(AppError::NotFound("unknown participant".to_string()));
     }
     let linked_at = insert_link(&state.pool, device_id, b.participant_id).await?;
-    queue_current_block(&state.pool, &state.registry, device_id).await;
+    queue_current_block(&state.pool, &state.registry, device_id, b.participant_id).await;
     tracing::info!(by = %_auth.0.username, device_id, participant_id = b.participant_id, "admin linked device");
     Ok((
         StatusCode::CREATED,

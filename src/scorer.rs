@@ -40,6 +40,42 @@ pub fn zone_word(hr: Option<i64>, low: Option<i64>, high: Option<i64>) -> Option
     })
 }
 
+/// Effective HR zone for a single activity JSON object: uses the band's `zone`
+/// field when present, otherwise derives it from `hr` and `zone_bounds`.
+pub fn effective_zone_value<'a>(
+    data: &'a serde_json::Value,
+    zone_bounds: Option<(i64, i64)>,
+) -> Option<&'a str> {
+    data.get("zone")
+        .and_then(serde_json::Value::as_str)
+        .or_else(|| {
+            let (low, high) = zone_bounds?;
+            let hr = data.get("hr").and_then(serde_json::Value::as_i64);
+            zone_word(hr, Some(low), Some(high))
+        })
+}
+
+/// Effective HR zone for an optional activity JSON object.
+pub fn effective_zone<'a>(
+    activity: &'a Option<serde_json::Value>,
+    zone_bounds: Option<(i64, i64)>,
+) -> Option<&'a str> {
+    activity
+        .as_ref()
+        .and_then(|a| effective_zone_value(a, zone_bounds))
+}
+
+/// Effective HR zone for a parsed [`crate::protocol::Activity`] struct.
+pub fn effective_activity_zone<'a>(
+    activity: &'a crate::protocol::Activity,
+    zone_bounds: Option<(i64, i64)>,
+) -> Option<&'a str> {
+    activity.zone.as_deref().or_else(|| {
+        let (low, high) = zone_bounds?;
+        zone_word(activity.hr, Some(low), Some(high))
+    })
+}
+
 /// Build scorer input from a stored activity section (shared by live
 /// updates and the volunteer ranking). `request`/`resting` ride inside the
 /// same activity object (MacroBand additive fields); when the live entry
