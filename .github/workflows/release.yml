@@ -22,19 +22,19 @@ jobs:
       - name: Release build
         run: cargo build --release
       # The server reads ./static from the working directory at runtime
-      # (compiled app.css + vendored JS); templates and migrations are
-      # baked into the binary, so only the binary + static/ ship.
+      # (compiled app.css + client JS/icons + vendored JS); templates and
+      # migrations are baked into the binary, so only the binary + static/ ship.
       - name: Stage artifact
         run: |
-          mkdir -p dist/static
+          mkdir -p dist
           cp target/release/ece198-macroharder-azrust dist/
-          cp static/app.css static/chart.js static/toast.js dist/static/
-          cp -r static/vendor dist/static/vendor
+          cp -r static dist/static
+          test -s dist/static/app.css
           find dist -name '.DS_Store' -delete
           cat > dist/README <<'EOF'
           Azrust release bundle.
           Run from this directory: DATABASE_URL=postgres://... ./ece198-macroharder-azrust
-          The server serves ./static itself (app.css + vendored JS); keep the
+          The server serves ./static itself (app.css + client assets + vendored JS); keep the
           dist layout intact.
           EOF
       - name: Upload bundle
