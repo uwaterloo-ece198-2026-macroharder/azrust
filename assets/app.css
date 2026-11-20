@@ -2813,26 +2813,56 @@
         display: flex;
         align-items: center;
     }
+    .login-panel .pw-wrap {
+        margin-top: 0.35rem;
+    }
+    .login-panel .pw-wrap .field {
+        margin-top: 0;
+    }
     .pw-wrap input {
-        padding-right: 4rem;
+        padding-right: 3rem;
     }
     .pw-toggle {
         position: absolute;
         right: 6px;
-        min-height: 32px;
-        padding: 0.2rem 0.65rem;
+        top: 50%;
+        transform: translateY(-50%);
+        width: 34px;
+        height: 34px;
+        padding: 0;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
         border: 0;
         border-radius: 999px;
-        background: var(--fill-3);
+        background: transparent;
         color: var(--text-2);
-        font: inherit;
-        font-size: 0.8125rem;
-        font-weight: 600;
         cursor: pointer;
+        transition: background-color 140ms ease, color 140ms ease;
     }
     .pw-toggle:hover {
-        background: var(--fill-2);
+        background: var(--fill-3);
         color: var(--text);
+    }
+    .pw-toggle svg {
+        width: 18px;
+        height: 18px;
+        display: block;
+    }
+    .pw-toggle .i-eye-hide {
+        display: none;
+    }
+    .pw-toggle[aria-pressed="true"] .i-eye-show {
+        display: none;
+    }
+    .pw-toggle[aria-pressed="true"] .i-eye-hide {
+        display: block;
+    }
+    #cf-turnstile-widget {
+        display: flex;
+        justify-content: center;
+        width: 100%;
+        min-height: 65px;
     }
 
     /* ================= Alerts toggle, Volunteer Ack, Phase Timeline, Export Preview ================= */

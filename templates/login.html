@@ -8,7 +8,6 @@
         {% if turnstile_enabled %}
         <script
             src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=onloadTurnstileCallback"
-            async
             defer
         ></script>
         {% endif %}
@@ -44,16 +43,17 @@
                         class="pw-toggle"
                         aria-label="Show password"
                         aria-pressed="false"
-                        onclick="var i=document.getElementById('login-password'),show=i.type==='password';i.type=show?'text':'password';this.textContent=show?'Hide':'Show';this.setAttribute('aria-pressed',show?'true':'false');this.setAttribute('aria-label',show?'Hide password':'Show password');"
-                    >Show</button></span></label>
+                        onclick="var i=document.getElementById('login-password'),show=i.type==='password';i.type=show?'text':'password';this.setAttribute('aria-pressed',show?'true':'false');this.setAttribute('aria-label',show?'Hide password':'Show password');"
+                    ><svg class="i-eye-show" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></svg><svg class="i-eye-hide" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/></svg></button></span></label>
                 {% if turnstile_enabled %}
                 <div
                     id="cf-turnstile-widget"
                     data-sitekey="{{ sitekey }}"
                     data-action="login"
                 ></div>
-                <input type="hidden" name="turnstile_token" id="ts-token" />{%
-                endif %}<button type="submit" class="btn btn-primary w-full">Log in</button>
+                <input type="hidden" name="turnstile_token" id="ts-token" />
+                {% endif %}
+                <button type="submit" class="btn btn-primary w-full">Log in</button>
             </form>
             {% if turnstile_enabled %}
             <script>
@@ -66,19 +66,23 @@
                 // renders a fresh widget, and the single-use token is redeemed
                 // exactly once on submit.
                 var tsWidgetId = null;
-                function renderTurnstileWidget() {
+                function renderTurnstileWidget(force) {
                     var el = document.getElementById("cf-turnstile-widget");
                     if (!el || !window.turnstile) return;
                     if (tsWidgetId !== null) {
+                        if (!force) return;
                         try {
                             window.turnstile.remove(tsWidgetId);
                         } catch (e) {}
                         tsWidgetId = null;
                     }
                     el.innerHTML = "";
+                    var themePref = document.documentElement.getAttribute("data-theme");
+                    var theme = themePref === "light" || themePref === "dark" ? themePref : "auto";
                     tsWidgetId = window.turnstile.render(el, {
                         sitekey: el.getAttribute("data-sitekey"),
                         action: el.getAttribute("data-action") || "login",
+                        theme: theme,
                         callback: function (token) {
                             var h = document.getElementById("ts-token");
                             if (h) h.value = token;
@@ -93,9 +97,24 @@
                         },
                     });
                 }
-                function onloadTurnstileCallback() {
-                    renderTurnstileWidget();
+                window.onloadTurnstileCallback = function () {
+                    renderTurnstileWidget(false);
+                };
+                if (window.turnstile) {
+                    if (typeof window.turnstile.ready === "function") {
+                        window.turnstile.ready(function () {
+                            renderTurnstileWidget(false);
+                        });
+                    } else {
+                        renderTurnstileWidget(false);
+                    }
                 }
+                window.addEventListener("load", function () {
+                    renderTurnstileWidget(false);
+                });
+                window.addEventListener("pageshow", function (e) {
+                    if (e.persisted) renderTurnstileWidget(true);
+                });
                 (function () {
                     var form = document.getElementById("login-form");
                     if (!form) return;

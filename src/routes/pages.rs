@@ -21,7 +21,10 @@ use crate::state::AppState;
 /// widget and this sitekey must belong to the same Turnstile widget.
 pub(crate) fn sitekey() -> String {
     std::env::var("TURNSTILE_SITEKEY")
-        .unwrap_or_else(|_| "1x00000000000000000000BB".to_string())
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "1x00000000000000000000BB".to_string())
 }
 
 #[derive(Template)]
