@@ -23,6 +23,11 @@
                     </tr>
                 </thead>
                 <tbody>
+                    {% if rows.is_empty() %}
+                    <tr>
+                        <td colspan="5" class="muted">No location fixes recorded yet.</td>
+                    </tr>
+                    {% else %}
                     {% for r in rows %}
                     <tr>
                         <td>{{ r.ts }}</td>
@@ -32,6 +37,7 @@
                         <td>{{ r.src }}</td>
                     </tr>
                     {% endfor %}
+                    {% endif %}
                 </tbody>
             </table>
             </div>

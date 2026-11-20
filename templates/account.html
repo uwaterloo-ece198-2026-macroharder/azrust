@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width,initial-scale=1" />
+        {% include "_tw.html" %}
+        <title>Account — Azrust</title>
+        <script src="{{ crate::assets::htmx() }}"></script>
+    </head>
+    <body>
+        {% include "_header.html" %}
+        <main class="max-w-3xl mx-auto px-[12px] py-4">
+            <h1>Account</h1>
+            <section class="card">
+                <div class="account-profile">
+                    <div>
+                        <span class="review-stat-label">Signed in as</span>
+                        <p class="account-username">{{ username }}</p>
+                    </div>
+                    <span class="pill {{ role_class }} capitalize">{{ role }}</span>
+                </div>
+                <p class="subtle text-sm mt-2 mb-0">{{ role_summary }}</p>
+            </section>
+
+            <section class="card mt-4">
+                <h2 class="mt-0">Change password</h2>
+                <p class="subtle text-sm">
+                    Choose a new password (at least 6 characters). Changing your password signs out your other active sessions.
+                </p>
+                {% if !flash_ok.is_empty() %}
+                <div class="advisory review-all-clear" role="status">{{ flash_ok }}</div>
+                {% endif %}
+                <form
+                    class="flex-col account-pw-form"
+                    method="post"
+                    action="/account/password"
+                    hx-post="/account/password"
+                    hx-swap="none"
+                    hx-on::after-request="if(event.detail.successful && event.detail.xhr.getResponseHeader('HX-Reswap') !== 'none') this.reset()"
+                >
+                    <label>
+                        Current password
+                        <input
+                            class="field w-full"
+                            type="password"
+                            name="current_password"
+                            autocomplete="current-password"
+                            required
+                        />
+                    </label>
+                    <label>
+                        New password
+                        <input
+                            class="field w-full"
+                            type="password"
+                            name="new_password"
+                            autocomplete="new-password"
+                            minlength="6"
+                            required
+                        />
+                    </label>
+                    <label>
+                        Confirm new password
+                        <input
+                            class="field w-full"
+                            type="password"
+                            name="confirm_password"
+                            autocomplete="new-password"
+                            minlength="6"
+                            required
+                        />
+                    </label>
+                    <div class="form-actions mt-1">
+                        <button class="btn btn-primary" type="submit">Update password</button>
+                    </div>
+                </form>
+            </section>
+
+            <div id="toast" class="hidden" aria-live="polite" role="status"></div>
+        </main>
+        <script src="/static/toast.js?v=1"></script>
+    </body>
+</html>

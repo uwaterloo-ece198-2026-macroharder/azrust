@@ -78,7 +78,7 @@ impl LiveEntry {
 /// One function for every caller — a new frame, an acknowledged request, a
 /// stale flip — because three copies of this logic is how a card ends up
 /// scoring differently from the list it sits in.
-fn score_entry(e: &mut LiveEntry, stale_secs: u64) {
+fn score_entry(e: &mut LiveEntry, stale_secs: u64, block: Option<&str>) {
     let mut input = scorer::from_activity(&e.activity, stale_secs);
     // The latched request outlives the frame that carried it.
     input.request = e.request.as_deref();
@@ -87,15 +87,45 @@ fn score_entry(e: &mut LiveEntry, stale_secs: u64) {
     // A band that never received `set_zone` omits the word; derive it from the
     // HR and the bounds we know, so "above zone" still scores.
     input.zone = scorer::effective_zone(&e.activity, e.zone_bounds);
-    e.attention = scorer::score(&input);
+    e.attention = scorer::score_in_block(&input, block);
 }
 
 #[derive(Clone, Default)]
 pub struct LiveState {
     inner: Arc<RwLock<HashMap<i64, LiveEntry>>>,
+    session_block: Arc<RwLock<Option<String>>>,
 }
 
 impl LiveState {
+    /// Active session phase (`warmup` | `cardio` | `strength` | `cooldown`).
+    pub fn session_block(&self) -> Option<String> {
+        self.session_block.read().ok().and_then(|g| g.clone())
+    }
+
+    /// Update the active session phase and re-score every live participant if
+    /// it changed so warm-up/cool-down transitions update the grid & volunteer
+    /// queue immediately.
+    pub fn set_session_block(&self, block: Option<String>) {
+        let changed = {
+            let mut cur = self.session_block.write().expect("block lock poisoned");
+            if *cur == block {
+                false
+            } else {
+                *cur = block.clone();
+                true
+            }
+        };
+        if !changed {
+            return;
+        }
+        let now = Instant::now();
+        let mut map = self.inner.write().expect("live lock poisoned");
+        for e in map.values_mut() {
+            let stale_secs = now.duration_since(e.last_frame_at).as_secs();
+            score_entry(e, stale_secs, block.as_deref());
+            e.dirty = true;
+        }
+    }
     pub fn update(
         &self,
         participant_id: i64,
@@ -182,7 +212,8 @@ impl LiveState {
         // Score from the merged live view: the latched request outlives the
         // single activity object that carried it, and the latest resting
         // flag distinguishes deliberate rest from idle.
-        score_entry(e, 0);
+        let block = self.session_block();
+        score_entry(e, 0, block.as_deref());
         e.last_frame_at = now;
         e.last_seen = chrono::Utc::now();
         e.dirty = true;
@@ -193,6 +224,7 @@ impl LiveState {
     /// broadcast tick re-emits it, so every open grid drops the banner and the
     /// volunteer ranking moves.
     pub fn ack_request(&self, participant_id: i64) -> bool {
+        let block = self.session_block();
         let mut map = self.inner.write().expect("live lock poisoned");
         let Some(e) = map.get_mut(&participant_id) else {
             return false;
@@ -209,7 +241,7 @@ impl LiveState {
             map.remove("request");
         }
         let stale_secs = Instant::now().duration_since(e.last_frame_at).as_secs();
-        score_entry(e, stale_secs);
+        score_entry(e, stale_secs, block.as_deref());
         e.dirty = true;
         true
     }
@@ -218,6 +250,7 @@ impl LiveState {
     /// that omit `zone` can still be classified and scored. Re-scores only when
     /// the bounds actually changed: this runs once per packet.
     pub fn set_zone_bounds(&self, participant_id: i64, bounds: Option<(i64, i64)>) {
+        let block = self.session_block();
         let mut map = self.inner.write().expect("live lock poisoned");
         let Some(e) = map.get_mut(&participant_id) else {
             return;
@@ -227,7 +260,7 @@ impl LiveState {
         }
         e.zone_bounds = bounds;
         let stale_secs = Instant::now().duration_since(e.last_frame_at).as_secs();
-        score_entry(e, stale_secs);
+        score_entry(e, stale_secs, block.as_deref());
         e.dirty = true;
     }
 
@@ -287,6 +320,7 @@ impl LiveState {
     /// a silent device into its stale state.
     pub fn take_dirty(&self) -> Vec<i64> {
         let now = Instant::now();
+        let block = self.session_block();
         let mut map = match self.inner.write() {
             Ok(m) => m,
             Err(_) => return Vec::new(),
@@ -305,11 +339,35 @@ impl LiveState {
                 // this a dead band keeps its last attention value and sits at
                 // the bottom of the volunteer list, which is the opposite of
                 // what it should do.
-                score_entry(e, if stale { STALE_AFTER_SECS } else { 0 });
+                score_entry(e, if stale { STALE_AFTER_SECS } else { 0 }, block.as_deref());
                 ids.push(*id);
             }
         }
         ids
+    }
+
+    /// Reset session-scoped latches (help requests, cumulative assignment reps,
+    /// zone bounds, RPE, and active phase) when a session starts, ends, or is
+    /// cancelled so alerts and counters from one session never leak into the next.
+    pub fn reset_session_state(&self) {
+        {
+            let mut cur = self.session_block.write().expect("block lock poisoned");
+            *cur = None;
+        }
+        let now = Instant::now();
+        let mut map = self.inner.write().expect("live lock poisoned");
+        for e in map.values_mut() {
+            e.request = None;
+            e.assignment_reps = None;
+            e.zone_bounds = None;
+            e.rpe = None;
+            if let Some(obj) = e.activity.as_mut().and_then(|a| a.as_object_mut()) {
+                obj.remove("request");
+            }
+            let stale_secs = now.duration_since(e.last_frame_at).as_secs();
+            score_entry(e, stale_secs, None);
+            e.dirty = true;
+        }
     }
 
     /// Current participant id set (membership tracking for snapshots).
@@ -500,6 +558,65 @@ mod tests {
         assert_eq!(e.request.as_deref(), Some("urgent"));
         assert!(e.attention >= 0.89, "urgent score preserved, got {}", e.attention);
     }
+
+    #[test]
+    fn reset_session_state_clears_latches_and_preserves_device_presence() {
+        let live = LiveState::default();
+        live.update(
+            7,
+            "P-0007",
+            Some(serde_json::json!({"hr": 115, "reps": 12, "request": "urgent"})),
+            None,
+            Some(82),
+            Some(7),
+            Some("urgent".to_string()),
+            Some(false),
+        );
+        live.set_zone_bounds(7, Some((90, 130)));
+        assert!(live.get(7).unwrap().attention >= 0.89);
+
+        live.reset_session_state();
+        let e = live.get(7).expect("participant stays in live map");
+        assert_eq!(e.request, None);
+        assert_eq!(e.assignment_reps, None);
+        assert_eq!(e.zone_bounds, None);
+        assert_eq!(e.rpe, None);
+        assert_eq!(e.battery, Some(82));
+        assert!(
+            e.activity
+                .as_ref()
+                .and_then(|a| a.get("request"))
+                .is_none(),
+            "request stripped from cached activity"
+        );
+        assert!(e.attention < 0.05, "attention reset after clearing urgent, got {}", e.attention);
+        assert!(e.dirty, "marked dirty so SSE grids refresh");
+    }
+
+    #[test]
+    fn switching_session_block_rescores_live_participants() {
+        let live = LiveState::default();
+        live.set_session_block(Some("strength".to_string()));
+        live.update(
+            9,
+            "P-0009",
+            Some(serde_json::json!({"hr": 80, "zone": "below", "reps": 0, "intensity": 0.0})),
+            None,
+            None,
+            None,
+            None,
+            Some(false),
+        );
+        // Strength: below (0.25) + idle (0.3) = 0.55.
+        assert!((live.get(9).unwrap().attention - 0.55).abs() < 1e-5);
+        let _ = live.take_dirty();
+
+        // Switching to cool-down calms false idle/below-zone alarms immediately.
+        live.set_session_block(Some("cooldown".to_string()));
+        let e = live.get(9).unwrap();
+        assert_eq!(e.attention, 0.0);
+        assert!(e.dirty, "block change marks entries dirty for SSE");
+    }
 }
 
 /// Fold one stored packet into live state (shared by HTTP + WS ingest).
@@ -537,6 +654,16 @@ pub async fn record_packet(
     .ok()
     .flatten();
     let bounds_i64 = bounds.map(|(lo, hi)| (i64::from(lo), i64::from(hi)));
+    // Keep LiveState's phase synced with the open session (handles server restarts).
+    let open_block: Option<String> = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT block FROM sessions WHERE ended_at IS NULL LIMIT 1",
+    )
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    .flatten();
+    live.set_session_block(open_block);
     let mut activity = None;
     let mut location = None;
     let mut battery = None;

@@ -123,6 +123,7 @@ pub enum Command {
 
 pub const CUE_OVER_ZONE: &str = "over_zone";
 pub const CUE_EASE_OFF: &str = "ease_off";
+pub const CUE_HELP_ACK: &str = "help_ack";
 
 /// Server → device/client messages (Protocol §3.2).
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]

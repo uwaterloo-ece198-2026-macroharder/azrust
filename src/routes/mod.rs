@@ -105,6 +105,7 @@ pub fn router(state: AppState) -> Router {
         .route("/sessions/{id}/end", post(pages::end_session))
         .route("/sessions/{id}/cancel", post(pages::cancel_session))
         .route("/sessions/{id}/block", post(pages::set_block))
+        .route("/sessions/{id}/notes", post(pages::save_session_notes))
         .route(
             "/admin/participants",
             get(pages::admin_participants).post(pages::admin_create_participant),
@@ -126,6 +127,11 @@ pub fn router(state: AppState) -> Router {
             "/admin/staff",
             get(pages::admin_staff).post(pages::admin_create_staff),
         )
+        .route("/admin/staff/{id}/role", post(pages::admin_update_staff_role))
+        .route("/admin/staff/{id}/password", post(pages::admin_reset_staff_password))
+        .route("/admin/staff/{id}/delete", post(pages::admin_delete_staff))
+        .route("/account", get(pages::account_page))
+        .route("/account/password", post(pages::change_own_password))
         .route("/api/auth/register", post(auth::register))
         .route("/api/auth/login", post(auth::app_login))
         .route("/api/auth/logout", post(auth::app_logout))

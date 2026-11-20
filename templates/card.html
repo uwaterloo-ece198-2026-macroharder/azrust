@@ -143,5 +143,5 @@
             onclick="this.form.classList.add('hidden');if(window.flushDeferredSnapshot)window.flushDeferredSnapshot();"
         >Cancel</button></div>
     </form>
-    <div class="cmd-status" role="status">{{ cmd_status }}</div>
+    <div class="cmd-status {{ cmd_status_class }}" role="status">{{ cmd_status }}</div>
 </div>

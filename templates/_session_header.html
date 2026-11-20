@@ -1,7 +1,10 @@
 <!-- Session control bar fragment. Rendered inside grid.html on full loads
-     and returned alone by POST /sessions/{id}/block for htmx swaps
-     (hx-target="#session-header" hx-swap="outerHTML"), so the response
-     must contain exactly this element — never a full page. -->
+     and returned alone by POST /sessions/{id}/block for htmx swaps, so the
+     response must contain exactly this element — never a full page.
+     Block buttons swap only .block-badge via hx-select so #session-header
+     never leaves the DOM (keeping its Liquid Glass filter active without
+     flickering, keeping #elapsed ticking, and letting .seg-slider glide
+     smoothly across the four phases). -->
 <header id="session-header">
     <div class="sh-top">
         <div class="sh-info">
@@ -10,10 +13,9 @@
                 <span id="live-count">{{ live_count }} live</span>
             </div>
             <span class="sh-meta">
-                <span>Started
+                <span class="sh-started-prefix">Started
                     <time data-started="{{ started_iso }}">{{ started }}</time>
-                    · <span id="elapsed">0:00</span>
-                </span>
+                    · </span><span id="elapsed">0:00</span>
             </span>
         </div>
         <form
@@ -22,46 +24,63 @@
             action="/sessions/{{ sid }}/end"
             onsubmit="return confirm('End session?');"
         >
-            <button class="btn btn-danger btn-sm">End session</button>
+            <button class="btn btn-danger btn-sm">End<span class="sh-end-extra"> session</span></button>
         </form>
     </div>
-    <span class="block-buttons segmented" role="group" aria-label="Current block"
+    <span class="block-buttons segmented has-slider" role="group" aria-label="Current block"
+        ><span class="seg-slider" aria-hidden="true"></span
         ><button
+            type="button"
             class="btn btn-ghost btn-sm"
+            data-block="warmup"
+            data-label="Warm-up"
             aria-pressed="{% if block == "warmup" %}true{% else %}false{% endif %}"
             hx-post="/sessions/{{ sid }}/block"
             hx-vals='{"block":"warmup"}'
-            hx-target="#session-header"
+            hx-target="#session-header .block-badge"
+            hx-select="#session-header .block-badge"
             hx-swap="outerHTML"
         >
             Warm-up
         </button>
         <button
+            type="button"
             class="btn btn-ghost btn-sm"
+            data-block="cardio"
+            data-label="Cardio"
             aria-pressed="{% if block == "cardio" %}true{% else %}false{% endif %}"
             hx-post="/sessions/{{ sid }}/block"
             hx-vals='{"block":"cardio"}'
-            hx-target="#session-header"
+            hx-target="#session-header .block-badge"
+            hx-select="#session-header .block-badge"
             hx-swap="outerHTML"
         >
             Cardio
         </button>
         <button
+            type="button"
             class="btn btn-ghost btn-sm"
+            data-block="strength"
+            data-label="Strength"
             aria-pressed="{% if block == "strength" %}true{% else %}false{% endif %}"
             hx-post="/sessions/{{ sid }}/block"
             hx-vals='{"block":"strength"}'
-            hx-target="#session-header"
+            hx-target="#session-header .block-badge"
+            hx-select="#session-header .block-badge"
             hx-swap="outerHTML"
         >
             Strength
         </button>
         <button
+            type="button"
             class="btn btn-ghost btn-sm"
+            data-block="cooldown"
+            data-label="Cool-down"
             aria-pressed="{% if block == "cooldown" %}true{% else %}false{% endif %}"
             hx-post="/sessions/{{ sid }}/block"
             hx-vals='{"block":"cooldown"}'
-            hx-target="#session-header"
+            hx-target="#session-header .block-badge"
+            hx-select="#session-header .block-badge"
             hx-swap="outerHTML"
         >
             Cool-down

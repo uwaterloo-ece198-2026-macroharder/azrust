@@ -4,87 +4,358 @@
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width,initial-scale=1" />
         {% include "_tw.html" %}
-        <title>Session {{ sid }} — Azrust</title>
+        <title>Session #{{ sid }} Review — Azrust</title>
+        <script src="{{ crate::assets::htmx() }}"></script>
     </head>
     <body>
         {% include "_header.html" %}
-        <main class="max-w-4xl mx-auto p-4">
-            <p class="back-link"><a class="btn btn-ghost btn-sm" href="/sessions">← All sessions</a></p>
-            <h1>Session {{ sid }}</h1>
-            <section>
-                <h2>Summary (assigned vs. done)</h2>
-                <div class="tbl-wrap">
-                <table class="tbl">
-                    <thead>
-                        <tr>
-                            <th>Code</th>
-                            <th>Frames</th>
-                            <th>Avg HR</th>
-                            <th>Below</th>
-                            <th>In</th>
-                            <th>Above</th>
-                            <th>Reps</th>
-                            <th>Timed</th>
-                            <th>Quality</th>
-                            <th>RPE</th>
-                            <th>Call</th>
-                            <th>Assigned</th>
-                            <th>Done</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {% for p in rows %}
-                        <tr>
-                            <td><a href="/participants/{{ p.pid }}">{{ p.code }}</a></td>
-                            <td>{{ p.frames }}</td>
-                            <td>{{ p.avg_hr }}</td>
-                            <td>{{ p.below }}</td>
-                            <td>{{ p.in_z }}</td>
-                            <td>{{ p.above }}</td>
-                            <td>{{ p.reps }}</td>
-                            <td>{{ p.timed }}</td>
-                            <td>{{ p.quality }}</td>
-                            <td>{{ p.rpe }}</td>
-                            <td>{{ p.calls }}</td>
-                            <td>{{ p.assigned }}</td>
-                            <td>{{ p.done }}</td>
-                        </tr>
-                        {% endfor %}
-                    </tbody>
-                </table>
+        <main class="max-w-5xl mx-auto px-[12px] py-4">
+            <div class="review-head">
+                <div class="review-head-left">
+                    <a class="btn btn-ghost btn-sm" href="/sessions">← All sessions</a>
+                    <div>
+                        <div class="review-title-row">
+                            <h1 class="my-0">Session #{{ sid }}</h1>
+                            {% if is_open %}
+                            <span class="pill pill-ok">● In progress</span>
+                            {% else %}
+                            <span class="pill pill-neutral">Completed</span>
+                            {% endif %}
+                            {% if !block.is_empty() %}
+                            <span class="pill pill-accent capitalize">{{ block }}</span>
+                            {% endif %}
+                        </div>
+                        <p class="subtle text-sm mt-1 mb-0">
+                            Started {{ started }} · {% if is_open %}Running ({{ duration }}){% else %}Ended {{ ended }} · Duration {{ duration }}{% endif %}<span id="session-notes-header">{% if !notes.is_empty() %} · {{ notes }}{% endif %}</span>
+                        </p>
+                    </div>
+                </div>
+                <div class="review-exports">
+                    <a
+                        class="btn btn-ghost btn-sm"
+                        href="/api/sessions/{{ sid }}/export?format=csv"
+                        download="session-{{ sid }}.csv"
+                    >Export CSV</a>
+                    <a
+                        class="btn btn-ghost btn-sm"
+                        href="/api/sessions/{{ sid }}/export?format=json"
+                        download="session-{{ sid }}.json"
+                    >Export JSON</a>
+                </div>
+            </div>
+
+            <section class="review-kpis" aria-label="Session overview">
+                <div class="card kpi-card">
+                    <span class="kpi-label">Participants</span>
+                    <div class="kpi-val">{{ participant_count }}</div>
+                    <span class="kpi-sub">{{ total_frames }} recorded frames</span>
+                </div>
+                <div class="card kpi-card">
+                    <span class="kpi-label">Time in target zone</span>
+                    <div class="kpi-val">{% if has_zone_totals %}{{ in_zone_pct }}%{% else %}—{% endif %}</div>
+                    {% if has_zone_totals %}
+                    <div class="zone-bar" aria-label="Zone distribution: {{ below_pct }}% below, {{ in_zone_pct }}% in zone, {{ above_pct }}% above">
+                        <span class="zone-seg-below" style="width: {{ below_pct }}%"></span>
+                        <span class="zone-seg-in" style="width: {{ in_zone_pct }}%"></span>
+                        <span class="zone-seg-above" style="width: {{ above_pct }}%"></span>
+                    </div>
+                    <span class="kpi-sub">Below {{ total_below }} · In {{ total_in }} · Above {{ total_above }}</span>
+                    {% else %}
+                    <span class="kpi-sub">No zone data recorded</span>
+                    {% endif %}
+                </div>
+                <div class="card kpi-card">
+                    <span class="kpi-label">Class work &amp; HR</span>
+                    <div class="kpi-val">{{ class_avg_hr }}</div>
+                    <span class="kpi-sub">{{ total_reps }} reps · timed {{ total_timed }}</span>
+                </div>
+                <div class="card kpi-card">
+                    <span class="kpi-label">Safety &amp; form flags</span>
+                    <div class="kpi-val {% if total_urgents > 0 %}text-danger{% endif %}">{{ total_help }} help</div>
+                    <span class="kpi-sub">{{ total_urgents }} urgent · {{ total_calls }} call · {{ quality_checks }} form check{% if low_batteries > 0 %} · {{ low_batteries }} low batt{% endif %}</span>
                 </div>
             </section>
-            <section>
-                <h2>Advisory summary</h2>
-                <p class="advisory">Advisory — the instructor decides.</p>
-                <ul>
+
+            {% if !block_timeline.is_empty() %}
+            <section class="card mt-4" aria-label="Session phase timeline">
+                <div class="section-head">
+                    <h2 class="my-0">Session phase timeline</h2>
+                    <span class="text-sm muted">Recorded transitions during this class</span>
+                </div>
+                <div class="phase-bar mt-3" role="list" aria-label="Phase durations">
+                    {% for b in block_timeline %}
+                    <span
+                        class="phase-seg {{ b.cls }}"
+                        style="width: {{ b.pct }}%"
+                        title="{{ b.label }} ({{ b.started }} · {{ b.duration }})"
+                        role="listitem"
+                    ></span>
+                    {% endfor %}
+                </div>
+                <div class="phase-legend mt-2">
+                    {% for b in block_timeline %}
+                    <span class="phase-chip {{ b.cls }}">
+                        <span class="phase-dot" aria-hidden="true"></span>
+                        <strong>{{ b.label }}</strong>
+                        <span>{{ b.started }} · {{ b.duration }}</span>
+                    </span>
+                    {% endfor %}
+                </div>
+            </section>
+            {% endif %}
+
+            <section class="card mt-4">
+                <div class="section-head">
+                    <h2 class="my-0">Advisory summary</h2>
+                    <span class="text-sm muted">Advisory — the instructor decides</span>
+                </div>
+                {% if highlights.is_empty() %}
+                <p class="review-all-clear">✓ No advisories flagged for this session.</p>
+                {% else %}
+                <ul class="advisory-list">
                     {% for h in highlights %}
-                    <li>{{ h }}</li>
+                    <li class="advisory-item advisory-{{ h.level }}">
+                        <span class="advisory-icon" aria-hidden="true">{{ h.icon }}</span>
+                        <span>{{ h.text }}</span>
+                    </li>
                     {% endfor %}
                 </ul>
-                <label
-                    >Instructor notes (local only, not saved)
-                    <textarea
-                        class="field w-full"
-                        rows="3"
-                        placeholder="notes for this review"
-                    ></textarea
-                ></label>
+                {% endif %}
             </section>
-            <section>
-                <h2>Export</h2>
-                <p>
-                    <a
-                        class="btn btn-ghost"
-                        href="/api/sessions/{{ sid }}/export?format=json"
-                        download
-                        >JSON</a
-                    >
-                    <a class="btn btn-ghost" href="/api/sessions/{{ sid }}/export?format=csv" download
-                        >CSV</a
-                    >
-                </p>
+
+            <section class="mt-5">
+                <div class="section-head mb-2">
+                    <h2 class="my-0">Participants (assigned vs. done)</h2>
+                    <span class="text-sm muted">Click any participant code for full HR &amp; quality charts</span>
+                </div>
+                {% if rows.is_empty() %}
+                <div class="card">
+                    <p class="muted my-2">No participant activity or assignments recorded in this session yet.</p>
+                </div>
+                {% else %}
+                <div class="review-participant-grid">
+                    {% for p in rows %}
+                    <article class="card review-p-card {% if p.urgents > 0 %}review-p-urgent{% else if p.calls > 0 %}review-p-call{% endif %}">
+                        <div class="review-p-head">
+                            <div class="review-p-id">
+                                <a class="code" href="/participants/{{ p.pid }}">{{ p.code }}</a>
+                                <span class="text-sm muted">{{ p.frames }} frames</span>
+                            </div>
+                            <div class="review-p-badges">
+                                {% if p.urgents > 0 %}<span class="pill pill-danger">🆘 Urgent ×{{ p.urgents }}</span>{% endif %}
+                                {% if p.calls > 0 %}<span class="pill pill-warn">📞 Call ×{{ p.calls }}</span>{% endif %}
+                                {% if p.battery_low %}<span class="pill pill-warn">⚠ Low battery</span>{% endif %}
+                                {% if p.resting_windows > 0 %}<span class="pill pill-neutral">😴 Rested</span>{% endif %}
+                                <a class="btn btn-ghost btn-sm" href="/participants/{{ p.pid }}">Charts →</a>
+                            </div>
+                        </div>
+
+                        <div class="review-p-metrics">
+                            <div class="review-stat">
+                                <span class="review-stat-label">Avg HR</span>
+                                <span class="review-stat-val">{{ p.avg_hr }}</span>
+                            </div>
+                            <div class="review-stat">
+                                <span class="review-stat-label">Assigned</span>
+                                <span class="review-stat-val">{{ p.assigned }}</span>
+                            </div>
+                            <div class="review-stat">
+                                <span class="review-stat-label">Completed</span>
+                                <span class="review-stat-val">{{ p.completed }}</span>
+                            </div>
+                            <div class="review-stat">
+                                <span class="review-stat-label">Effort (RPE)</span>
+                                <span class="review-stat-val">{{ p.rpe }}</span>
+                            </div>
+                        </div>
+
+                        <div class="review-p-bars">
+                            <div class="review-bar-block">
+                                <div class="review-bar-label">
+                                    <span>Heart-rate zone time</span>
+                                    <span class="muted">
+                                        {% if p.has_zone_time %}
+                                        <span class="zone-dot-below">●</span> {{ p.below_str }} below ·
+                                        <span class="zone-dot-in">●</span> {{ p.in_str }} in ·
+                                        <span class="zone-dot-above">●</span> {{ p.above_str }} above
+                                        {% else %}
+                                        No zone time recorded
+                                        {% endif %}
+                                    </span>
+                                </div>
+                                {% if p.has_zone_time %}
+                                <div class="zone-bar">
+                                    <span class="zone-seg-below" style="width: {{ p.below_pct }}%"></span>
+                                    <span class="zone-seg-in" style="width: {{ p.in_pct }}%"></span>
+                                    <span class="zone-seg-above" style="width: {{ p.above_pct }}%"></span>
+                                </div>
+                                {% endif %}
+                            </div>
+
+                            <div class="review-bar-block">
+                                <div class="review-bar-label">
+                                    <span>Movement quality</span>
+                                    {% if !p.quality_label.is_empty() %}
+                                    <span class="pill {{ p.quality_class }}">{{ p.quality_label }} {{ p.quality_overall }}</span>
+                                    {% else %}
+                                    <span class="muted">—</span>
+                                    {% endif %}
+                                </div>
+                                {% if !p.quality_parts.is_empty() %}
+                                <div class="text-xs muted">{{ p.quality_parts }}</div>
+                                {% endif %}
+                            </div>
+                        </div>
+                    </article>
+                    {% endfor %}
+                </div>
+                {% endif %}
             </section>
+
+            <section class="card mt-5">
+                <div class="section-head">
+                    <h2 class="my-0">Instructor notes &amp; export</h2>
+                    <span id="notes-state" class="text-sm muted">Saved on server · included in CSV &amp; JSON exports</span>
+                </div>
+                <form
+                    id="session-notes-form"
+                    class="flex-col mt-2"
+                    method="post"
+                    action="/sessions/{{ sid }}/notes"
+                    hx-post="/sessions/{{ sid }}/notes"
+                    hx-swap="none"
+                >
+                    <label class="w-full"
+                        >Session notes
+                        <textarea
+                            id="review-notes"
+                            name="notes"
+                            class="field w-full mt-1"
+                            rows="3"
+                            maxlength="4000"
+                            placeholder="Add notes for this session review (visible to all instructors and exported with CSV/JSON)…"
+                        >{{ notes }}</textarea
+                    ></label>
+                    <div class="row-actions mt-1">
+                        <button type="submit" class="btn btn-primary btn-sm">Save notes</button>
+                    </div>
+                </form>
+                <div class="export-bar mt-4">
+                    <div class="row-actions">
+                        <a
+                            class="btn btn-primary btn-sm"
+                            href="/api/sessions/{{ sid }}/export?format=csv"
+                            download="session-{{ sid }}.csv"
+                        >Download CSV</a>
+                        <a
+                            class="btn btn-ghost btn-sm"
+                            href="/api/sessions/{{ sid }}/export?format=json"
+                            download="session-{{ sid }}.json"
+                        >Download JSON</a>
+                        <button type="button" class="btn btn-ghost btn-sm" data-export-copy="csv">Copy CSV</button>
+                        <button type="button" class="btn btn-ghost btn-sm" data-export-copy="json">Copy JSON</button>
+                        <button type="button" class="btn btn-ghost btn-sm" data-export-preview="csv">Preview CSV</button>
+                        <button type="button" class="btn btn-ghost btn-sm" data-export-preview="json">Preview JSON</button>
+                    </div>
+                    <div id="export-preview-wrap" class="export-preview hidden mt-3">
+                        <div class="export-preview-head">
+                            <span id="export-preview-title" class="text-sm font-semibold"></span>
+                            <button type="button" id="export-preview-close" class="btn btn-ghost btn-sm">Close</button>
+                        </div>
+                        <pre id="export-preview-code" class="export-preview-code"></pre>
+                    </div>
+                </div>
+            </section>
+            <div id="toast" class="hidden" aria-live="polite" role="status"></div>
         </main>
+        <script src="/static/toast.js?v=1"></script>
+        <script>
+            (function () {
+                var sid = {{ sid }};
+                var form = document.getElementById("session-notes-form");
+                var ta = document.getElementById("review-notes");
+                var stateEl = document.getElementById("notes-state");
+                if (ta && stateEl) {
+                    ta.addEventListener("input", function () {
+                        stateEl.textContent = "Unsaved changes — click Save notes";
+                    });
+                }
+                if (form && stateEl) {
+                    form.addEventListener("htmx:afterRequest", function (e) {
+                        var xhr = e.detail && e.detail.xhr;
+                        if (e.detail.successful && (!xhr || xhr.getResponseHeader("HX-Reswap") !== "none")) {
+                            stateEl.textContent = "Saved on server · included in CSV & JSON exports";
+                            var hdr = document.getElementById("session-notes-header");
+                            if (hdr && ta) {
+                                var v = ta.value.trim();
+                                hdr.textContent = v ? " · " + v : "";
+                            }
+                        }
+                    });
+                }
+
+                function fetchExport(fmt) {
+                    return fetch("/api/sessions/" + sid + "/export?format=" + fmt, {
+                        credentials: "same-origin",
+                    }).then(function (r) {
+                        if (!r.ok) throw new Error("Export failed (HTTP " + r.status + ")");
+                        return r.text();
+                    }).then(function (txt) {
+                        if (fmt === "json") {
+                            try {
+                                return JSON.stringify(JSON.parse(txt), null, 2);
+                            } catch (_) {}
+                        }
+                        return txt;
+                    });
+                }
+
+                document.querySelectorAll("[data-export-copy]").forEach(function (btn) {
+                    btn.addEventListener("click", function () {
+                        var fmt = btn.getAttribute("data-export-copy");
+                        var orig = btn.textContent;
+                        btn.disabled = true;
+                        fetchExport(fmt)
+                            .then(function (txt) {
+                                if (!navigator.clipboard) throw new Error("Clipboard unavailable");
+                                return navigator.clipboard.writeText(txt);
+                            })
+                            .then(function () {
+                                btn.textContent = "Copied!";
+                                if (window.showToast) window.showToast("Copied " + fmt.toUpperCase() + " to clipboard", "success");
+                                setTimeout(function () { btn.textContent = orig; }, 1800);
+                            })
+                            .catch(function (err) {
+                                if (window.showToast) window.showToast(String(err.message || err), "error");
+                            })
+                            .finally(function () {
+                                btn.disabled = false;
+                            });
+                    });
+                });
+
+                var wrap = document.getElementById("export-preview-wrap");
+                var titleEl = document.getElementById("export-preview-title");
+                var codeEl = document.getElementById("export-preview-code");
+                var closeBtn = document.getElementById("export-preview-close");
+                if (closeBtn && wrap) {
+                    closeBtn.addEventListener("click", function () {
+                        wrap.classList.add("hidden");
+                    });
+                }
+                document.querySelectorAll("[data-export-preview]").forEach(function (btn) {
+                    btn.addEventListener("click", function () {
+                        var fmt = btn.getAttribute("data-export-preview");
+                        if (!wrap || !codeEl || !titleEl) return;
+                        titleEl.textContent = "Session #" + sid + " — " + fmt.toUpperCase() + " preview";
+                        codeEl.textContent = "Loading…";
+                        wrap.classList.remove("hidden");
+                        fetchExport(fmt)
+                            .then(function (txt) { codeEl.textContent = txt; })
+                            .catch(function (err) { codeEl.textContent = String(err.message || err); });
+                    });
+                });
+            })();
+        </script>
     </body>
 </html>

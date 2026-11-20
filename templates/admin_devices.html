@@ -9,7 +9,7 @@
     </head>
     <body>
         {% include "_header.html" %}
-        <main class="max-w-4xl mx-auto px-[12px] py-4">
+        <main class="max-w-5xl mx-auto px-[12px] py-4">
             <h1>Devices</h1>
             <details class="create-drawer">
                 <summary class="btn btn-primary btn-sm">+ Register device</summary>
@@ -38,49 +38,54 @@
                     <tr>
                         <th>Hardware ID</th>
                         <th>Linked to</th>
-                        <th></th>
+                        <th>Actions</th>
                     </tr>
                 </thead>
                 <tbody id="d-rows">
                     {% for d in rows %}
                     <tr>
-                        <td>{{ d.hw }}</td>
-                        <td>{{ d.linked }}</td>
-                        <td>
-                            {% if d.is_linked %}<form
-                                method="post"
-                                action="/admin/devices/{{ d.id }}/unlink"
-                                hx-post="/admin/devices/{{ d.id }}/unlink"
-                                hx-confirm="Unlink {{ d.hw }}?"
-                                hx-target="closest tr"
-                                hx-swap="outerHTML"
-                            >
-                                <button class="btn btn-ghost btn-sm">Unlink</button>
-                            </form>{% endif %}<form
-                                method="post"
-                                action="/admin/devices/{{ d.id }}/retire"
-                                hx-post="/admin/devices/{{ d.id }}/retire"
-                                hx-confirm="Retire {{ d.hw }}? It will stop authenticating immediately."
-                                hx-target="closest tr"
-                                hx-swap="outerHTML"
-                            >
-                                <button class="btn btn-ghost btn-sm">Retire</button>
-                            </form>
-                            <button
-                                class="btn btn-ghost btn-sm"
-                                type="button"
-                                onclick="document.getElementById('rotate-d-{{ d.id }}').classList.toggle('hidden')"
-                            >Rotate</button>
+                        <td class="font-mono td-primary">{{ d.hw }}</td>
+                        <td class="font-mono" data-label="Linked">{{ d.linked }}</td>
+                        <td class="td-actions">
+                            <div class="row-actions">
+                                {% if d.is_linked %}<form
+                                    method="post"
+                                    action="/admin/devices/{{ d.id }}/unlink"
+                                    hx-post="/admin/devices/{{ d.id }}/unlink"
+                                    hx-confirm="Unlink {{ d.hw }}?"
+                                    hx-target="closest tr"
+                                    hx-swap="outerHTML"
+                                >
+                                    <button class="btn btn-ghost btn-sm">Unlink</button>
+                                </form>{% endif %}
+                                <button
+                                    class="btn btn-ghost btn-sm"
+                                    type="button"
+                                    onclick="document.getElementById('rotate-d-{{ d.id }}').classList.toggle('hidden')"
+                                >Rotate token</button>
+                                <form
+                                    method="post"
+                                    action="/admin/devices/{{ d.id }}/retire"
+                                    hx-post="/admin/devices/{{ d.id }}/retire"
+                                    hx-confirm="Retire {{ d.hw }}? It will stop authenticating immediately."
+                                    hx-target="closest tr"
+                                    hx-swap="outerHTML"
+                                >
+                                    <button class="btn btn-ghost btn-sm btn-subtle-danger">Retire</button>
+                                </form>
+                            </div>
                             <form
                                 id="rotate-d-{{ d.id }}"
-                                class="hidden"
+                                class="row-inline-form hidden"
                                 method="post"
                                 action="/admin/devices/{{ d.id }}/rotate"
                                 hx-post="/admin/devices/{{ d.id }}/rotate"
                                 hx-target="closest tr"
                                 hx-swap="outerHTML"
+                                hx-on::after-request="if(event.detail.successful && event.detail.xhr.responseText.indexOf('token-banner') !== -1){this.reset();this.classList.add('hidden');}"
                             >
-                                <input class="field" name="token" placeholder="new token" aria-label="New device token" required /><button class="btn btn-primary btn-sm">Rotate token</button>
+                                <input class="field" name="token" placeholder="new token" aria-label="New device token" required /><button class="btn btn-primary btn-sm">Save</button>
+                                <button class="btn btn-ghost btn-sm" type="button" onclick="this.form.classList.add('hidden')">Cancel</button>
                             </form>
                         </td>
                     </tr>
@@ -95,21 +100,23 @@
                 <thead>
                     <tr>
                         <th>Hardware ID</th>
-                        <th></th>
+                        <th>Actions</th>
                     </tr>
                 </thead>
                 <tbody id="d-retired">{% for d in retired %}<tr>
-                        <td>{{ d.hw }}</td>
-                        <td>
-                            <form
-                                method="post"
-                                action="/admin/devices/{{ d.id }}/restore"
-                                hx-post="/admin/devices/{{ d.id }}/restore"
-                                hx-target="closest tr"
-                                hx-swap="outerHTML"
-                            >
-                                <button class="btn btn-ghost btn-sm">Restore</button>
-                            </form>
+                        <td class="font-mono td-primary">{{ d.hw }}</td>
+                        <td class="td-actions">
+                            <div class="row-actions">
+                                <form
+                                    method="post"
+                                    action="/admin/devices/{{ d.id }}/restore"
+                                    hx-post="/admin/devices/{{ d.id }}/restore"
+                                    hx-target="closest tr"
+                                    hx-swap="outerHTML"
+                                >
+                                    <button class="btn btn-ghost btn-sm">Restore</button>
+                                </form>
+                            </div>
                         </td>
                     </tr>{% endfor %}</tbody>
             </table>

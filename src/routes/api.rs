@@ -47,9 +47,14 @@ pub async fn records(
         }
     }
     let limit = q.limit.unwrap_or(500).clamp(1, 5000);
+    let open_session: Option<(i64, i64)> = if q.from.is_none() {
+        open_session_info(&state.pool).await?
+    } else {
+        None
+    };
     let from_ms = match q.from {
         Some(f) => f,
-        None => open_session_start(&state.pool).await?.unwrap_or(0),
+        None => open_session.map(|(_, ms)| ms).unwrap_or(0),
     };
     let to_ms = q.to.unwrap_or_else(crate::state::now_ms);
     let from_ts = chrono::DateTime::from_timestamp_millis(from_ms)
@@ -93,17 +98,41 @@ pub async fn records(
                 "quality_avg": quality_avg})
         })
         .collect();
-    Ok(Json(serde_json::json!({"participant_id": pid, "records": out})).into_response())
+    let blocks: Vec<serde_json::Value> = if let Some((sid, _)) = open_session {
+        let rows: Vec<(String, chrono::DateTime<chrono::Utc>)> = sqlx::query_as(
+            "SELECT block, started_at FROM session_blocks
+             WHERE session_id = $1 ORDER BY started_at ASC, id ASC",
+        )
+        .bind(sid)
+        .fetch_all(&state.pool)
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+        rows.into_iter()
+            .map(|(block, ts)| {
+                serde_json::json!({
+                    "block": block,
+                    "ts": ts.timestamp_millis(),
+                })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Ok(Json(serde_json::json!({
+        "participant_id": pid,
+        "records": out,
+        "blocks": blocks,
+    }))
+    .into_response())
 }
 
-async fn open_session_start(pool: &sqlx::PgPool) -> Result<Option<i64>, AppError> {
-    let ts: Option<chrono::DateTime<chrono::Utc>> =
-        sqlx::query_scalar("SELECT started_at FROM sessions WHERE ended_at IS NULL LIMIT 1")
+async fn open_session_info(pool: &sqlx::PgPool) -> Result<Option<(i64, i64)>, AppError> {
+    let row: Option<(i64, chrono::DateTime<chrono::Utc>)> =
+        sqlx::query_as("SELECT id, started_at FROM sessions WHERE ended_at IS NULL LIMIT 1")
             .fetch_optional(pool)
             .await
-            .map_err(|e| AppError::Internal(e.to_string()))?
-            .flatten();
-    Ok(ts.map(|t| t.timestamp_millis()))
+            .map_err(|e| AppError::Internal(e.to_string()))?;
+    Ok(row.map(|(id, ts)| (id, ts.timestamp_millis())))
 }
 
 /// Current state incl. attention, assignment, and zone (API spec §6).
@@ -183,8 +212,11 @@ pub async fn export(
                 "rpe_max", "rpe_last", "battery_low", "calls", "urgents", "resting_windows",
                 "assigned_exercise", "assigned_target",
                 "done_vs_assigned", "total_timed_s",
+                "session_block", "session_notes",
             ])
             .map_err(|e| AppError::Internal(e.to_string()))?;
+            let sess_block = sum.block.clone().unwrap_or_default();
+            let sess_notes = sum.notes.clone().unwrap_or_default();
             for p in &sum.participants {
                 let num = |o: Option<f64>| o.map(|v| v.to_string()).unwrap_or_default();
                 w.write_record([
@@ -214,6 +246,8 @@ pub async fn export(
                         .unwrap_or_default(),
                     p.done_vs_assigned.clone().unwrap_or_default(),
                     format!("{:.1}", p.total_timed_s),
+                    sess_block.clone(),
+                    sess_notes.clone(),
                 ])
                 .map_err(|e| AppError::Internal(e.to_string()))?;
             }
@@ -221,14 +255,12 @@ pub async fn export(
                 w.into_inner().map_err(|e| AppError::Internal(e.to_string()))?,
             )
             .map_err(|e| AppError::Internal(e.to_string()))?;
+            let disp = format!("attachment; filename=\"session-{sid}.csv\"");
             Ok((
                 StatusCode::OK,
                 [
-                    (header::CONTENT_TYPE, "text/csv"),
-                    (
-                        header::CONTENT_DISPOSITION,
-                        "attachment; filename=\"session-export.csv\"",
-                    ),
+                    (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_string()),
+                    (header::CONTENT_DISPOSITION, disp),
                 ],
                 body,
             )

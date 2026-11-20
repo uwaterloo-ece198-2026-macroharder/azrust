@@ -8,7 +8,7 @@
     </head>
     <body>
         {% include "_header.html" %}
-        <main class="max-w-4xl mx-auto px-[12px] py-4">
+        <main class="max-w-5xl mx-auto px-[12px] py-4">
             <h1>Sessions</h1>
             {% if let Some(sid) = open_sid %}
             <div class="advisory" role="status">Session #{{ sid }} is already in progress — <a href="/">open the live grid</a> to end it before starting a new one.</div>
@@ -18,11 +18,11 @@
                      the server still 409s as a backstop for races. -->
                 <fieldset {% if open_sid.is_some() %}disabled{% endif %} class="contents">
                 <select name="block" class="field" aria-label="Block">
-                    <option value="warmup">warmup</option>
-                    <option value="cardio">cardio</option>
-                    <option value="strength">strength</option>
-                    <option value="cooldown">cooldown</option></select
-                ><input name="notes" class="field" placeholder="notes" aria-label="Session notes" /><button class="btn btn-primary" {% if open_sid.is_some() %}disabled aria-disabled="true"{% endif %}>
+                    <option value="warmup">Warm-up</option>
+                    <option value="cardio">Cardio</option>
+                    <option value="strength">Strength</option>
+                    <option value="cooldown">Cool-down</option></select
+                ><input name="notes" class="field" placeholder="Session notes (optional)" aria-label="Session notes" /><button class="btn btn-primary" {% if open_sid.is_some() %}disabled aria-disabled="true"{% endif %}>
                     Start session
                 </button>
                 </fieldset>
@@ -33,32 +33,46 @@
                     <tr>
                         <th>ID</th>
                         <th>Started</th>
-                        <th>Ended</th>
-                        <th>Block</th>
+                        <th>Status / Ended</th>
+                        <th>Duration</th>
+                        <th>Phase</th>
+                        <th>Notes</th>
                         <th>Participants</th>
                         <th>Frames</th>
-                        <th></th>
+                        <th>Actions</th>
                     </tr>
                 </thead>
                 <tbody>
                     {% for s in sessions %}
                     <tr>
-                        <td>{{ s.id }}</td>
-                        <td>{{ s.started }}</td>
-                        <td>{{ s.ended }}</td>
-                        <td>{{ s.block }}</td>
-                        <td>{{ s.participants }}</td>
-                        <td>{{ s.frames }}</td>
-                        <td><a href="/sessions/{{ s.id }}">Review</a>
-                        {% if s.is_open %}
-                        <form
-                            method="post"
-                            action="/sessions/{{ s.id }}/cancel"
-                            onsubmit="return confirm('Cancel session {{ s.id }}? Only sessions with no recorded data can be cancelled.');"
-                        >
-                            <button class="btn btn-danger btn-sm">Cancel</button>
-                        </form>
-                        {% endif %}</td>
+                        <td class="font-mono td-primary">#{{ s.id }}</td>
+                        <td data-label="Started">{{ s.started }}</td>
+                        <td class="td-badge">
+                            {% if s.is_open %}
+                            <span class="pill pill-ok">● Live</span>
+                            {% else %}
+                            {{ s.ended }}
+                            {% endif %}
+                        </td>
+                        <td class="font-mono" data-label="Dur">{{ s.duration }}</td>
+                        <td data-label="Phase"><span class="capitalize">{{ s.block }}</span></td>
+                        <td class="session-notes-cell" data-label="Notes">{% if !s.notes.is_empty() %}{{ s.notes }}{% else %}<span class="muted">—</span>{% endif %}</td>
+                        <td data-label="People">{{ s.participants }}</td>
+                        <td data-label="Frames">{{ s.frames }}</td>
+                        <td class="td-actions">
+                            <div class="row-actions">
+                                <a class="btn btn-ghost btn-sm" href="/sessions/{{ s.id }}">Review</a>
+                                {% if s.is_open %}
+                                <form
+                                    method="post"
+                                    action="/sessions/{{ s.id }}/cancel"
+                                    onsubmit="return confirm('Cancel session #{{ s.id }}? Only sessions with no recorded data can be cancelled.');"
+                                >
+                                    <button class="btn btn-danger btn-sm">Cancel</button>
+                                </form>
+                                {% endif %}
+                            </div>
+                        </td>
                     </tr>
                     {% endfor %}
                 </tbody>

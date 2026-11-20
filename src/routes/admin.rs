@@ -208,7 +208,7 @@ pub async fn links(
         Err(e) => return Err(e),
     };
     let exists: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM participants WHERE id = $1)")
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM participants WHERE id = $1 AND archived_at IS NULL)")
             .bind(b.participant_id)
             .fetch_one(&state.pool)
             .await

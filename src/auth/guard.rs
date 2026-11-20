@@ -8,11 +8,21 @@ use crate::auth::tokens;
 use crate::error::AppError;
 use crate::state::AppState;
 
-/// Any staff session (instructor or volunteer), via the `session` cookie.
+/// Any staff session (admin, instructor, or volunteer), via the `session` cookie.
 pub struct StaffAuth {
     pub user_id: i64,
     pub username: String,
     pub role: String,
+}
+
+impl StaffAuth {
+    pub fn is_admin(&self) -> bool {
+        self.role == "admin"
+    }
+
+    pub fn is_instructor_or_admin(&self) -> bool {
+        self.role == "admin" || self.role == "instructor"
+    }
 }
 
 /// Participant API caller, via `Authorization: Bearer` (kind=`app`).
@@ -22,9 +32,12 @@ pub struct AppAuth {
     pub role: String,
 }
 
-/// Instructor-only endpoints (dashboard, commands, exports).
+/// Instructor/admin endpoints (dashboard, commands, exports).
 /// Volunteers get 403 here; they have their own read-only routes.
 pub struct InstructorAuth(pub StaffAuth);
+
+/// Admin-only endpoints (staff role changes, password resets, admin creation).
+pub struct AdminAuth(pub StaffAuth);
 
 /// Instructor auth for full-page browser routes (e.g. `GET /`).
 /// Unauthenticated visits get a 303 to `/login` instead of a JSON 401 so
@@ -104,7 +117,7 @@ impl FromRequestParts<AppState> for StaffAuth {
         match found {
             Some(a)
                 if a.kind == "web"
-                    && (a.role == "instructor" || a.role == "volunteer") =>
+                    && (a.role == "admin" || a.role == "instructor" || a.role == "volunteer") =>
             {
                 Ok(Self {
                     user_id: a.user_id,
@@ -132,9 +145,25 @@ impl FromRequestParts<AppState> for InstructorAuth {
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
         let staff = StaffAuth::from_request_parts(parts, state).await?;
-        if staff.role != "instructor" {
+        if !staff.is_instructor_or_admin() {
             tracing::warn!(path = %parts.uri.path(), role = %staff.role, "auth rejected: instructors_only");
             return Err(AppError::Forbidden("instructors only".to_string()));
+        }
+        Ok(Self(staff))
+    }
+}
+
+impl FromRequestParts<AppState> for AdminAuth {
+    type Rejection = AppError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let staff = StaffAuth::from_request_parts(parts, state).await?;
+        if !staff.is_admin() {
+            tracing::warn!(path = %parts.uri.path(), role = %staff.role, "auth rejected: admins_only");
+            return Err(AppError::Forbidden("admins only".to_string()));
         }
         Ok(Self(staff))
     }
