@@ -224,15 +224,14 @@ async fn admin_role_controls_staff_and_password_resets() {
     )
     .await;
     assert_eq!(res.status(), 303);
-    assert_eq!(
-        c.get(format!("http://{addr}/admin/staff"))
-            .header("cookie", coach_cookie)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        401
-    );
+    let revoked = c
+        .get(format!("http://{addr}/admin/staff"))
+        .header("cookie", coach_cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(revoked.status(), 303);
+    assert_eq!(revoked.headers().get("location").unwrap(), "/login");
     assert!(login_cookie(&addr, "ux-coach-01", "coach-pw-2").await.is_ok());
 
     // Admin promotes volunteer -> instructor, then deletes a disposable staff user.

@@ -232,7 +232,7 @@ async fn call_frame_surfaces_everywhere() {
         .unwrap();
     assert!(list.contains(&code), "caller listed");
     assert!(
-        list.contains("needs help (call)"),
+        list.contains("Called for assistance") && list.contains("HELP REQUESTED"),
         "call reason shown:\n{list}"
     );
 

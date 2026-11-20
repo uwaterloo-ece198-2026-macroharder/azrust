@@ -35,6 +35,7 @@ fn main() {
 
     println!("cargo:rerun-if-changed=assets/app.css");
     println!("cargo:rerun-if-changed=templates");
+    println!("cargo:rerun-if-changed=migrations");
     println!("cargo:rerun-if-changed=src");
     println!("cargo:rerun-if-changed=static/toast.js");
     println!("cargo:rerun-if-changed=static/alerts.js");

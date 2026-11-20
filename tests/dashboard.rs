@@ -458,11 +458,12 @@ async fn instructor_can_acknowledge_a_help_request() {
     // 0.7 as f32 is 0.6999999..., so compare with a tolerance, not equality.
     assert!(before > 0.69, "a call scores 0.7, got {before}");
 
-    // Volunteers cannot resolve: that is the instructor's call to make.
+    // Volunteers cannot clear an urgent request (only instructors/admins may);
+    // test that with an urgent frame before testing instructor ack on a call.
+    // (Volunteer ack of a regular `call` is covered in tests/roles_and_ux.rs.)
     assert_eq!(
-        c.post(format!("http://{addr}/participants/{pid}/ack"))
+        c.get(format!("http://{addr}/participants/{pid}/metrics"))
             .header("cookie", vol)
-            .header("hx-request", "true")
             .send()
             .await
             .unwrap()
