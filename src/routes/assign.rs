@@ -188,20 +188,22 @@ struct DetailPanelTemplate {
     target_reps_val: String,
     target_note_val: String,
     cmd_status: String,
+    cmd_status_class: &'static str,
 }
 
 /// Dispatch outcome as plain-language card copy (Dashboard §6).
-fn cmd_status(dev: Option<i64>, outcome: Option<Dispatch>, registry: &crate::commands::CmdRegistry) -> String {
+fn cmd_status(
+    dev: Option<i64>,
+    outcome: Option<Dispatch>,
+    registry: &crate::commands::CmdRegistry,
+) -> Option<dashboard::CmdNote> {
     match (dev, outcome) {
-        (None, _) => "no band linked — stored only".to_string(),
-        (Some(_), Some(Dispatch::Sent)) => "command sent".to_string(),
-        (Some(_), Some(Dispatch::Queued)) => "queued for next connect".to_string(),
-        (Some(d), None) => match registry.last_ack(d) {
-            Some((_, crate::protocol::CommandAckStatus::Applied)) => "acked applied".to_string(),
-            Some((_, crate::protocol::CommandAckStatus::Ignored)) => "command ignored".to_string(),
-            Some((_, crate::protocol::CommandAckStatus::Error)) => "command error".to_string(),
-            None => String::new(),
-        },
+        (None, _) => Some(dashboard::CmdNote::pending("Saved — no band linked")),
+        (Some(_), Some(Dispatch::Sent)) => Some(dashboard::CmdNote::pending("Sent to band — waiting for reply…")),
+        (Some(_), Some(Dispatch::Queued)) => Some(dashboard::CmdNote::warn("Band offline — queued for next connect")),
+        (Some(d), None) => registry
+            .latest_ack(d)
+            .map(|(kind, status)| dashboard::ack_note(kind, status)),
     }
 }
 
@@ -212,7 +214,7 @@ async fn response_target(
     pid: i64,
     code: &str,
     headers: &HeaderMap,
-    status: String,
+    status: Option<dashboard::CmdNote>,
 ) -> String {
     if hx_target(headers).as_deref() == Some("detail-panel") {
         let entry = state
@@ -234,20 +236,21 @@ async fn response_target(
             tracking_val: d.tracking.unwrap_or_default(),
             target_reps_val: d.target_reps.map(|v| v.to_string()).unwrap_or_default(),
             target_note_val: d.target_note.unwrap_or_default(),
-            cmd_status: status.clone(),
+            cmd_status: status.map(|n| n.text).unwrap_or_default().to_string(),
+            cmd_status_class: status.map(|n| n.class).unwrap_or_default(),
         }
         .render()
-        .unwrap_or_else(|_| status);
+        .unwrap_or_else(|_| status.map(|n| n.text).unwrap_or_default().to_string());
     }
     match state.live.get(pid) {
         Some(e) => {
             let d = dashboard::card_data(&state.pool, &e).await;
-            dashboard::render_card_with_status(&d, Some(&status))
+            dashboard::render_card_with_status(&d, status)
         }
         None => {
             let entry = LiveEntry::placeholder(pid, code);
             let d = dashboard::card_data(&state.pool, &entry).await;
-            dashboard::render_card_with_status(&d, Some(&status))
+            dashboard::render_card_with_status(&d, status)
         }
     }
 }
@@ -313,10 +316,9 @@ pub async fn assign(
     };
     let status = cmd_status(dev, outcome, &state.registry);
     tracing::info!(pid, exercise = %b.exercise.trim(), by = %_auth.0.username, "assigned");
-    let toast = if status.is_empty() {
-        format!("Assigned {}", b.exercise.trim())
-    } else {
-        format!("Assigned {} · {}", b.exercise.trim(), status)
+    let toast = match status {
+        None => format!("Assigned {}", b.exercise.trim()),
+        Some(note) => format!("Assigned {} · {}", b.exercise.trim(), note.text),
     };
     let resp = (
         StatusCode::OK,
@@ -382,10 +384,9 @@ pub async fn zone(
     };
     let status = cmd_status(dev, outcome, &state.registry);
     tracing::info!(pid, low = b.low_bpm, high = b.high_bpm, by = %_auth.0.username, "zone set");
-    let toast = if status.is_empty() {
-        format!("Zone {}–{} bpm saved", b.low_bpm, b.high_bpm)
-    } else {
-        format!("Zone {}–{} bpm · {}", b.low_bpm, b.high_bpm, status)
+    let toast = match status {
+        None => format!("Zone {}–{} bpm saved", b.low_bpm, b.high_bpm),
+        Some(note) => format!("Zone {}–{} bpm · {}", b.low_bpm, b.high_bpm, note.text),
     };
     let resp = (
         StatusCode::OK,
@@ -483,7 +484,8 @@ pub async fn bulk(
     let mut delivered = 0;
     let mut queued = 0;
     let mut stored = 0;
-    let mut per_pid_status: Vec<(i64, String)> = Vec::with_capacity(participant_ids.len());
+    let mut per_pid_status: Vec<(i64, Option<dashboard::CmdNote>)> =
+        Vec::with_capacity(participant_ids.len());
     for pid in &participant_ids {
         state.live.reset_assignment_reps(*pid);
         let dev = linked_device(&state.pool, *pid).await?;
@@ -517,13 +519,13 @@ pub async fn bulk(
             match state.live.get(*pid) {
                 Some(e) => {
                     let d = dashboard::card_data(&state.pool, &e).await;
-                    out.push_str(&dashboard::render_card_with_status(&d, Some(status)));
+                    out.push_str(&dashboard::render_card_with_status(&d, *status));
                 }
                 None => {
                     let code = participant_code(&state.pool, *pid).await.unwrap_or_default();
                     let entry = LiveEntry::placeholder(*pid, &code);
                     let d = dashboard::card_data(&state.pool, &entry).await;
-                    out.push_str(&dashboard::render_card_with_status(&d, Some(status)));
+                    out.push_str(&dashboard::render_card_with_status(&d, *status));
                 }
             }
         }

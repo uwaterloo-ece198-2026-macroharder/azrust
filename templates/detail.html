@@ -13,7 +13,7 @@
              any static/ JS change. -->
         <script src="{{ crate::assets::chart() }}" defer></script>
         <script src="{{ crate::assets::petite_vue() }}" defer></script>
-        <script src="/static/chart.js?v=7" defer></script>
+        <script src="/static/chart.js?v=9" defer></script>
         <script>
             // Feedback toast: same server contract as grid.html (HX-Trigger
             // `toast` {msg,kind} on success, trigger + OOB #toast with
@@ -119,12 +119,102 @@
                             <p class="text-sm subtle">
                                 Assigned {{ "{{ assignmentLine }}" }} · Zone {{ "{{ zoneLine }}" }}
                             </p>
+                            <div v-if="frameCount > 0" class="chart-toolbar">
+                                <span class="segmented chart-presets" role="group" aria-label="Time window">
+                                    <button
+                                        type="button"
+                                        class="btn btn-ghost btn-sm"
+                                        :aria-pressed="preset === '5m' ? 'true' : 'false'"
+                                        @click="setPreset('5m')"
+                                    >5m</button>
+                                    <button
+                                        type="button"
+                                        class="btn btn-ghost btn-sm"
+                                        :aria-pressed="preset === '15m' ? 'true' : 'false'"
+                                        @click="setPreset('15m')"
+                                    >15m</button>
+                                    <button
+                                        type="button"
+                                        class="btn btn-ghost btn-sm"
+                                        :aria-pressed="preset === '30m' ? 'true' : 'false'"
+                                        @click="setPreset('30m')"
+                                    >30m</button>
+                                    <button
+                                        type="button"
+                                        class="btn btn-ghost btn-sm"
+                                        :aria-pressed="preset === '1h' ? 'true' : 'false'"
+                                        @click="setPreset('1h')"
+                                    >1h</button>
+                                    <button
+                                        type="button"
+                                        class="btn btn-ghost btn-sm"
+                                        :aria-pressed="preset === 'all' ? 'true' : 'false'"
+                                        @click="setPreset('all')"
+                                    >All</button>
+                                </span>
+                                <div class="chart-nav">
+                                    <button
+                                        type="button"
+                                        class="btn btn-ghost btn-sm chart-icon-btn"
+                                        :disabled="!canPanLeft"
+                                        @click="pan(-1)"
+                                        title="Pan earlier"
+                                        aria-label="Pan earlier"
+                                    >‹</button>
+                                    <button
+                                        type="button"
+                                        class="btn btn-ghost btn-sm chart-icon-btn"
+                                        :disabled="!canPanRight"
+                                        @click="pan(1)"
+                                        title="Pan later"
+                                        aria-label="Pan later"
+                                    >›</button>
+                                    <button
+                                        type="button"
+                                        class="btn btn-ghost btn-sm chart-icon-btn"
+                                        :disabled="!canZoomOut"
+                                        @click="zoom(2)"
+                                        title="Zoom out"
+                                        aria-label="Zoom out"
+                                    >−</button>
+                                    <button
+                                        type="button"
+                                        class="btn btn-ghost btn-sm chart-icon-btn"
+                                        :disabled="!canZoomIn"
+                                        @click="zoom(0.5)"
+                                        title="Zoom in"
+                                        aria-label="Zoom in"
+                                    >+</button>
+                                    <button
+                                        v-if="!followLive"
+                                        type="button"
+                                        class="btn btn-primary btn-sm"
+                                        @click="jumpLatest()"
+                                    >Latest</button>
+                                </div>
+                            </div>
+                            <div v-if="isZoomed" class="chart-scrub">
+                                <div class="chart-scrub-meta">
+                                    <span v-text="windowLabel"></span>
+                                    <span class="muted" v-text="spanLabel"></span>
+                                </div>
+                                <input
+                                    type="range"
+                                    class="chart-slider"
+                                    min="0"
+                                    max="1000"
+                                    step="1"
+                                    :value="scrubPos"
+                                    @input="onScrub($event)"
+                                    aria-label="Scroll through session timeline"
+                                />
+                            </div>
                             <p v-if="notice" class="text-sm subtle">{{ "{{ notice }}" }}</p>
                             <h3 class="chart-title">Heart rate</h3>
                             <p class="chart-caption">
-                                Blue below, green in zone, red above; dashed lines show target zone; purple triangles show RPE.
+                                Blue below, green in zone, red above; dashed lines show target zone; purple triangles show RPE. Drag to pan, Ctrl+scroll to zoom.
                             </p>
-                            <div class="chart-box">
+                            <div class="chart-box" :class="{ 'is-pannable': isZoomed }">
                                 <canvas data-chart="hr" aria-label="Heart rate over time"></canvas>
                             </div>
                             <h3 class="chart-title">Movement quality</h3>
@@ -134,7 +224,7 @@
                             <p v-if="!hasQuality" class="text-sm muted">
                                 No quality scores in this window yet.
                             </p>
-                            <div class="chart-box chart-box-sm">
+                            <div class="chart-box chart-box-sm" :class="{ 'is-pannable': isZoomed }">
                                 <canvas data-chart="quality" aria-label="Movement quality over time"></canvas>
                             </div>
                         </div>

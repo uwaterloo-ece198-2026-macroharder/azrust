@@ -56,9 +56,47 @@ pub struct QualityAvg {
 }
 
 #[derive(Clone, Debug, Serialize)]
+pub struct BlockSpan {
+    pub block: String,
+    pub started_at: String,
+    pub started_at_ms: i64,
+    pub duration_s: i64,
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub struct SessionSummary {
     pub session_id: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub block: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub blocks: Vec<BlockSpan>,
     pub participants: Vec<ParticipantSummary>,
+}
+
+/// Convert raw `(block, started_at)` transitions into contiguous duration spans
+/// bounded by `end_at`. Pure function so review UI and JSON export agree.
+pub fn compute_block_spans(
+    raw: &[(String, chrono::DateTime<chrono::Utc>)],
+    end_at: chrono::DateTime<chrono::Utc>,
+) -> Vec<BlockSpan> {
+    let mut out = Vec::with_capacity(raw.len());
+    for (idx, (block, start)) in raw.iter().enumerate() {
+        let next = raw.get(idx + 1).map(|(_, t)| *t).unwrap_or(end_at);
+        let duration_s = (next - *start).num_seconds().max(0);
+        out.push(BlockSpan {
+            block: block.clone(),
+            started_at: start.to_rfc3339(),
+            started_at_ms: start.timestamp_millis(),
+            duration_s,
+        });
+    }
+    out
 }
 
 struct Rec {
@@ -72,14 +110,30 @@ fn mean(xs: &[f64]) -> Option<f64> {
 }
 
 pub async fn session_summary(pool: &sqlx::PgPool, sid: i64) -> Result<SessionSummary, AppError> {
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sessions WHERE id = $1)")
-        .bind(sid)
-        .fetch_one(pool)
-        .await
-        .map_err(|e| AppError::Internal(e.to_string()))?;
-    if !exists {
+    let meta: Option<(
+        chrono::DateTime<chrono::Utc>,
+        Option<chrono::DateTime<chrono::Utc>>,
+        Option<String>,
+        Option<String>,
+    )> = sqlx::query_as(
+        "SELECT started_at, ended_at, block, notes FROM sessions WHERE id = $1",
+    )
+    .bind(sid)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?;
+    let Some((started_at, ended_at, block, notes)) = meta else {
         return Err(AppError::NotFound("unknown session".to_string()));
-    }
+    };
+    let raw_blocks: Vec<(String, chrono::DateTime<chrono::Utc>)> = sqlx::query_as(
+        "SELECT block, started_at FROM session_blocks
+         WHERE session_id = $1 ORDER BY started_at ASC, id ASC",
+    )
+    .bind(sid)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?;
+    let blocks = compute_block_spans(&raw_blocks, ended_at.unwrap_or_else(chrono::Utc::now));
     // Anyone with records or an assignment in this session.
     let people: Vec<(i64, String)> = sqlx::query_as(
         "SELECT p.id, p.code FROM participants p WHERE EXISTS
@@ -135,6 +189,14 @@ pub async fn session_summary(pool: &sqlx::PgPool, sid: i64) -> Result<SessionSum
     }
     Ok(SessionSummary {
         session_id: sid,
+        block,
+        notes: notes.and_then(|n| {
+            let t = n.trim().to_string();
+            (!t.is_empty()).then_some(t)
+        }),
+        started_at: Some(started_at.to_rfc3339()),
+        ended_at: ended_at.map(|e| e.to_rfc3339()),
+        blocks,
         participants,
     })
 }
@@ -401,6 +463,11 @@ mod logic_tests {
         let p = summarize(7, "P-7", &[r1, r2], None, None);
         let adv = advisories(&SessionSummary {
             session_id: 1,
+            block: None,
+            notes: None,
+            started_at: None,
+            ended_at: None,
+            blocks: Vec::new(),
             participants: vec![p],
         });
         assert!(adv.iter().any(|h| h.contains("urgent")), "urgent shown: {adv:?}");
@@ -412,5 +479,28 @@ mod logic_tests {
             !adv.iter().any(|h| h.contains("movement quality")),
             "overall >= 0.6 must not trigger advisory: {adv:?}"
         );
+    }
+
+    #[test]
+    fn compute_block_spans_calculates_contiguous_phase_durations() {
+        let t0 = chrono::DateTime::from_timestamp(1_790_000_000, 0).unwrap();
+        let t1 = t0 + chrono::Duration::seconds(300);
+        let t2 = t1 + chrono::Duration::seconds(900);
+        let end = t2 + chrono::Duration::seconds(420);
+        let spans = compute_block_spans(
+            &[
+                ("warmup".to_string(), t0),
+                ("cardio".to_string(), t1),
+                ("cooldown".to_string(), t2),
+            ],
+            end,
+        );
+        assert_eq!(spans.len(), 3);
+        assert_eq!(spans[0].block, "warmup");
+        assert_eq!(spans[0].duration_s, 300);
+        assert_eq!(spans[1].block, "cardio");
+        assert_eq!(spans[1].duration_s, 900);
+        assert_eq!(spans[2].block, "cooldown");
+        assert_eq!(spans[2].duration_s, 420);
     }
 }

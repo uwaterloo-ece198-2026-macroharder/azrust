@@ -29,15 +29,23 @@
                         class="field w-full"
                         name="username"
                         autocomplete="username"
+                        autofocus
                         required /></label
                 ><label
-                    >Password<input
+                    >Password<span class="pw-wrap"><input
+                        id="login-password"
                         class="field w-full"
                         name="password"
                         type="password"
                         autocomplete="current-password"
                         required
-                /></label>
+                    /><button
+                        type="button"
+                        class="pw-toggle"
+                        aria-label="Show password"
+                        aria-pressed="false"
+                        onclick="var i=document.getElementById('login-password'),show=i.type==='password';i.type=show?'text':'password';this.textContent=show?'Hide':'Show';this.setAttribute('aria-pressed',show?'true':'false');this.setAttribute('aria-label',show?'Hide password':'Show password');"
+                    >Show</button></span></label>
                 {% if turnstile_enabled %}
                 <div
                     id="cf-turnstile-widget"

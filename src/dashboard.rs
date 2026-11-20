@@ -181,13 +181,58 @@ pub async fn card_data(pool: &sqlx::PgPool, e: &LiveEntry) -> CardData {
     }
 }
 
+/// Inline band/command feedback rendered at the foot of a card or detail panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CmdNote {
+    pub class: &'static str,
+    pub text: &'static str,
+}
+
+impl CmdNote {
+    pub const fn ok(text: &'static str) -> Self {
+        Self { class: "cmd-status-ok", text }
+    }
+    pub const fn pending(text: &'static str) -> Self {
+        Self { class: "cmd-status-pending", text }
+    }
+    pub const fn warn(text: &'static str) -> Self {
+        Self { class: "cmd-status-warn", text }
+    }
+    pub const fn error(text: &'static str) -> Self {
+        Self { class: "cmd-status-error", text }
+    }
+}
+
+/// Plain-language copy + visual tone for a band `command_ack`.
+pub fn ack_note(
+    kind: Option<crate::commands::CmdKind>,
+    status: crate::protocol::CommandAckStatus,
+) -> CmdNote {
+    use crate::commands::CmdKind;
+    use crate::protocol::CommandAckStatus;
+    match (kind, status) {
+        (Some(CmdKind::Exercise), CommandAckStatus::Applied) => CmdNote::ok("✓ Exercise synced to band"),
+        (Some(CmdKind::Zone), CommandAckStatus::Applied) => CmdNote::ok("✓ Zone synced to band"),
+        (Some(CmdKind::Block), CommandAckStatus::Applied) => CmdNote::ok("✓ Block synced to band"),
+        (None, CommandAckStatus::Applied) => CmdNote::ok("✓ Synced to band"),
+        (Some(CmdKind::Exercise), CommandAckStatus::Ignored) => CmdNote::warn("⚠ Band ignored exercise update"),
+        (Some(CmdKind::Zone), CommandAckStatus::Ignored) => CmdNote::warn("⚠ Band ignored zone update"),
+        (Some(CmdKind::Block), CommandAckStatus::Ignored) => CmdNote::warn("⚠ Band ignored block update"),
+        (None, CommandAckStatus::Ignored) => CmdNote::warn("⚠ Band ignored update"),
+        (Some(CmdKind::Exercise), CommandAckStatus::Error) => CmdNote::error("✕ Band failed to apply exercise"),
+        (Some(CmdKind::Zone), CommandAckStatus::Error) => CmdNote::error("✕ Band failed to apply zone"),
+        (Some(CmdKind::Block), CommandAckStatus::Error) => CmdNote::error("✕ Band failed to apply block"),
+        (None, CommandAckStatus::Error) => CmdNote::error("✕ Band failed to apply update"),
+    }
+}
+
 /// Latest `command_ack` copy for a participant's linked band, if the ack
 /// matches the most recent command dispatched to it.
 pub async fn latest_ack_note(
     pool: &sqlx::PgPool,
     registry: &crate::commands::CmdRegistry,
     participant_id: i64,
-) -> Option<&'static str> {
+) -> Option<CmdNote> {
     let dev: i64 = sqlx::query_scalar(
         "SELECT device_id FROM device_links WHERE participant_id = $1 AND unlinked_at IS NULL",
     )
@@ -196,11 +241,8 @@ pub async fn latest_ack_note(
     .await
     .ok()
     .flatten()?;
-    match registry.latest_ack_status(dev)? {
-        crate::protocol::CommandAckStatus::Applied => Some("acked applied"),
-        crate::protocol::CommandAckStatus::Ignored => Some("command ignored"),
-        crate::protocol::CommandAckStatus::Error => Some("command error"),
-    }
+    let (kind, status) = registry.latest_ack(dev)?;
+    Some(ack_note(kind, status))
 }
 
 /// Whole seconds as m:ss, e.g. 65 -> "1:05".
@@ -254,6 +296,7 @@ struct CardTemplate {
     stale_class: &'static str,
     stale_note: String,
     cmd_status: String,
+    cmd_status_class: &'static str,
     oob: bool,
 }
 
@@ -295,17 +338,17 @@ pub fn render_card_oob(d: &CardData) -> String {
 }
 
 /// Render a card fragment; `cmd_status` feeds the inline command-feedback
-/// line (e.g. "command sent", "queued for next connect").
-pub fn render_card_with_status(d: &CardData, cmd_status: Option<&str>) -> String {
+/// line (e.g. "Sent to band…", "✓ Zone synced to band").
+pub fn render_card_with_status(d: &CardData, cmd_status: Option<CmdNote>) -> String {
     render_inner(d, cmd_status, false)
 }
 
 /// OOB variant of [`render_card_with_status`] for SSE `card` events.
-pub fn render_card_oob_with_status(d: &CardData, cmd_status: Option<&str>) -> String {
+pub fn render_card_oob_with_status(d: &CardData, cmd_status: Option<CmdNote>) -> String {
     render_inner(d, cmd_status, true)
 }
 
-fn render_inner(d: &CardData, cmd_status: Option<&str>, oob: bool) -> String {
+fn render_inner(d: &CardData, cmd_status: Option<CmdNote>, oob: bool) -> String {
     // The badge tracks zone knowledge, not signal: the band only sends `zone`
     // after receiving `set_zone`, so crying "signal weak" for a missing zone
     // sticks the badge on participants whose HR is streaming fine — and no
@@ -441,7 +484,8 @@ fn render_inner(d: &CardData, cmd_status: Option<&str>, oob: bool) -> String {
         battery,
         stale_class,
         stale_note,
-        cmd_status: cmd_status.unwrap_or_default().to_string(),
+        cmd_status: cmd_status.map(|n| n.text).unwrap_or_default().to_string(),
+        cmd_status_class: cmd_status.map(|n| n.class).unwrap_or_default(),
         oob,
     }
     .render()
@@ -467,17 +511,27 @@ pub struct RankedEntry {
     pub reasons: Vec<String>,
     pub assignment: String,
     pub last_seen_secs_ago: u64,
+    pub request: Option<String>,
+    pub hr: Option<i64>,
+    pub zone: Option<String>,
+    pub zone_range: String,
+    pub resting: bool,
+    pub stale: bool,
+    pub battery: Option<i64>,
+    pub progress: String,
 }
 
 /// Live participants sorted by attention score, highest need first.
 /// Battery-low is a flag reason, never ranked (ARCHITECTURE §4).
 pub async fn ranked_list(pool: &sqlx::PgPool, live: &crate::live::LiveState) -> Vec<RankedEntry> {
     let now = std::time::Instant::now();
+    let block = live.session_block();
     let mut entries = live.snapshot();
     entries.sort_by(|a, b| {
         b.attention
             .partial_cmp(&a.attention)
             .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.participant_id.cmp(&b.participant_id))
     });
     let mut out = Vec::with_capacity(entries.len());
     for e in &entries {
@@ -492,13 +546,28 @@ pub async fn ranked_list(pool: &sqlx::PgPool, live: &crate::live::LiveState) -> 
             &e.activity,
             d.zone_low.zip(d.zone_high).or(e.zone_bounds),
         );
-        let mut reasons: Vec<String> = crate::scorer::reasons(&input)
+        let mut reasons: Vec<String> = crate::scorer::reasons_in_block(&input, block.as_deref())
             .iter()
             .map(|s| s.to_string())
             .collect();
         if e.battery.is_some_and(|b| b <= 20) {
             reasons.push("low battery".to_string());
         }
+        let mut prog_parts = Vec::new();
+        if let Some(r) = d.cum_reps.or(d.reps) {
+            if let Some(t) = d.target_reps {
+                prog_parts.push(format!("{r}/{t} reps"));
+            } else {
+                prog_parts.push(format!("{r} reps"));
+            }
+        }
+        if let Some(t) = d.timed_s {
+            prog_parts.push(format!("time {}", mmss(t)));
+        }
+        let zone_range = match (d.zone_low, d.zone_high) {
+            (Some(lo), Some(hi)) => format!("{lo}–{hi} bpm"),
+            _ => String::new(),
+        };
         out.push(RankedEntry {
             pid: e.participant_id,
             code: e.code.clone(),
@@ -506,6 +575,14 @@ pub async fn ranked_list(pool: &sqlx::PgPool, live: &crate::live::LiveState) -> 
             reasons,
             assignment: assignment_line(&d.exercise, d.target_reps),
             last_seen_secs_ago: stale_secs,
+            request: input.request.map(str::to_string),
+            hr: d.hr,
+            zone: input.zone.map(str::to_string),
+            zone_range,
+            resting: input.resting == Some(true),
+            stale: stale_secs >= crate::scorer::STALE_AFTER_SECS,
+            battery: e.battery,
+            progress: prog_parts.join(" · "),
         });
     }
     out
@@ -543,36 +620,250 @@ pub fn page_shell(title: &str, body: &str) -> String {
     )
 }
 
+fn reason_chip_class(reason: &str) -> &'static str {
+    if reason.contains("urgent") || reason.contains("above zone") {
+        "vol-chip-danger"
+    } else if reason.contains("help")
+        || reason.contains("form")
+        || reason.contains("quality")
+        || reason.contains("battery")
+        || reason.contains("stale")
+        || reason.contains("idle")
+        || reason.contains("signal")
+        || reason.contains("RPE")
+    {
+        "vol-chip-warn"
+    } else {
+        "vol-chip-neutral"
+    }
+}
+
 /// Ranked volunteer list fragment + page (read-only: links only, no forms).
 pub fn render_vol_list(entries: &[RankedEntry]) -> String {
+    let urgents: Vec<&RankedEntry> = entries
+        .iter()
+        .filter(|e| e.request.as_deref() == Some("urgent"))
+        .collect();
+    let calls: Vec<&RankedEntry> = entries
+        .iter()
+        .filter(|e| e.request.as_deref() == Some("call"))
+        .collect();
+    let need_help = entries
+        .iter()
+        .filter(|e| e.request.is_some() || e.attention >= 0.5)
+        .count();
+    let doing_fine = entries.len().saturating_sub(need_help);
+
+    let mut out = String::new();
+
+    // Compact top alert strip only when someone pressed CALL or URGENT.
+    if !urgents.is_empty() || !calls.is_empty() {
+        let banner_cls = if !urgents.is_empty() {
+            "vol-alert-banner vol-alert-urgent"
+        } else {
+            "vol-alert-banner vol-alert-call"
+        };
+        out.push_str(&format!("<div class=\"{banner_cls}\" role=\"alert\">"));
+        if !urgents.is_empty() {
+            let links = urgents
+                .iter()
+                .map(|e| {
+                    format!(
+                        "<a class=\"vol-alert-link\" href=\"/volunteer/{}\">{}</a>",
+                        e.pid,
+                        html_escape(&e.code)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            out.push_str(&format!(
+                "<div class=\"vol-alert-row\"><strong>🆘 URGENT HELP REQUESTED</strong><span class=\"vol-alert-links\">{links}</span></div>"
+            ));
+        }
+        if !calls.is_empty() {
+            let links = calls
+                .iter()
+                .map(|e| {
+                    format!(
+                        "<a class=\"vol-alert-link\" href=\"/volunteer/{}\">{}</a>",
+                        e.pid,
+                        html_escape(&e.code)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            out.push_str(&format!(
+                "<div class=\"vol-alert-row\"><strong>📞 HELP REQUESTED</strong><span class=\"vol-alert-links\">{links}</span></div>"
+            ));
+        }
+        out.push_str("</div>");
+    }
+
+    // Quiet single-line status summary so real alerts stand out cleanly.
+    out.push_str(&format!(
+        "<div class=\"vol-summary\">\
+         <span class=\"vol-stat\">{} live</span>\
+         <span class=\"vol-stat-dot\" aria-hidden=\"true\">·</span>\
+         <span class=\"vol-stat {}\">{} need attention</span>\
+         <span class=\"vol-stat-dot\" aria-hidden=\"true\">·</span>\
+         <span class=\"vol-stat vol-stat-ok\">{} doing fine</span>\
+         </div>",
+        entries.len(),
+        if !urgents.is_empty() {
+            "vol-stat-danger"
+        } else if need_help > 0 {
+            "vol-stat-warn"
+        } else {
+            ""
+        },
+        need_help,
+        doing_fine,
+    ));
+
     let mut items = String::new();
     for (rank, e) in entries.iter().enumerate() {
         let pct = (e.attention * 100.0).round() as u8;
-        let reasons = if e.reasons.is_empty() {
-            "doing fine".to_string()
-        } else {
-            e.reasons.join(" · ")
+        let row_cls = match e.request.as_deref() {
+            Some("urgent") => "vol-row vol-row-urgent",
+            Some("call") => "vol-row vol-row-call",
+            _ if e.attention >= 0.5 => "vol-row vol-row-attention",
+            _ => "vol-row",
         };
+        let rank_cls = match e.request.as_deref() {
+            Some("urgent") => "rank rank-danger",
+            Some("call") => "rank rank-warn",
+            _ if e.attention >= 0.5 => "rank rank-warn",
+            _ => "rank",
+        };
+        let bar_cls = if e.request.as_deref() == Some("urgent") || e.attention >= 0.75 {
+            "attention-bar attention-bar-danger"
+        } else if e.request.is_some() || e.attention >= 0.4 {
+            "attention-bar attention-bar-warn"
+        } else {
+            "attention-bar attention-bar-ok"
+        };
+        // Compact inline call/urgent badge right next to the participant code
+        // (avoids repeating the same call text across banner + badge + chip).
+        let req_badge = match e.request.as_deref() {
+            Some("urgent") => "<span class=\"vol-req-pill vol-req-urgent\">🆘 Urgent</span>",
+            Some("call") => "<span class=\"vol-req-pill vol-req-call\">📞 Call</span>",
+            _ => "",
+        };
+        let row_footer = match e.request.as_deref() {
+            Some("call") => format!(
+                "<div class=\"vol-row-footer\">\
+                 <span class=\"vol-footer-note\">Called for assistance</span>\
+                 <form class=\"vol-ack-form\" method=\"post\" action=\"/participants/{pid}/ack\" \
+                  hx-post=\"/participants/{pid}/ack\" hx-target=\"#vol-wrap\" hx-swap=\"innerHTML\">\
+                  <button class=\"btn btn-primary btn-sm\" aria-label=\"Mark {code}'s help call as handled\">✓ Handled</button>\
+                 </form>\
+                 </div>",
+                pid = e.pid,
+                code = html_escape(&e.code),
+            ),
+            Some("urgent") => {
+                "<div class=\"vol-row-footer vol-row-footer-urgent\">\
+                 <span class=\"vol-footer-note\">🆘 Urgent — Alert instructor</span>\
+                 </div>"
+                    .to_string()
+            }
+            _ => String::new(),
+        };
+        let req_attr = e.request.as_deref().unwrap_or("");
+        let hr_pill = match (e.hr, e.zone.as_deref()) {
+            (Some(h), Some("above")) => {
+                format!("<span class=\"zone zone-above\">{h} bpm · ▲ above zone</span>")
+            }
+            (Some(h), Some("in")) => {
+                format!("<span class=\"zone zone-in\">{h} bpm · ● in zone</span>")
+            }
+            (Some(h), Some("below")) => {
+                format!("<span class=\"zone zone-below\">{h} bpm · ▼ below zone</span>")
+            }
+            (Some(h), _) => format!("<span class=\"zone zone-weak\">{h} bpm</span>"),
+            (None, _) => "<span class=\"zone zone-weak\">— bpm</span>".to_string(),
+        };
+        let rest_pill = if e.resting {
+            "<span class=\"rest-badge\">😴 Resting</span>"
+        } else {
+            ""
+        };
+        let batt_pill = if e.battery.is_some_and(|b| b <= 20) {
+            "<span class=\"pill pill-warn\">⚠ Low batt</span>"
+        } else {
+            ""
+        };
+        // Deduplicate: when a request badge is already shown, omit the matching
+        // "needs help (call)" / "urgent help" chip so the card stays uncluttered.
+        let extra_reasons: Vec<&String> = e
+            .reasons
+            .iter()
+            .filter(|r| {
+                if e.request.is_some() && (r.contains("needs help") || r.contains("urgent help")) {
+                    return false;
+                }
+                true
+            })
+            .collect();
+        let chips_html = if extra_reasons.is_empty() && e.request.is_none() {
+            "<div class=\"reason vol-chips\"><span class=\"vol-chip vol-chip-ok\">✓ doing fine</span></div>".to_string()
+        } else if extra_reasons.is_empty() {
+            String::new()
+        } else {
+            let inner = extra_reasons
+                .iter()
+                .map(|r| {
+                    format!(
+                        "<span class=\"vol-chip {}\">{}</span>",
+                        reason_chip_class(r),
+                        html_escape(r)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("");
+            format!("<div class=\"reason vol-chips\">{inner}</div>")
+        };
+        let mut meta_parts = Vec::new();
+        if !e.assignment.is_empty() && e.assignment != "—" {
+            meta_parts.push(html_escape(&e.assignment));
+        }
+        if !e.progress.is_empty() {
+            meta_parts.push(html_escape(&e.progress));
+        }
+        meta_parts.push(format!("{}s ago", e.last_seen_secs_ago));
+        let meta = meta_parts.join(" · ");
         items.push_str(&format!(
-            "<li id=\"vol-{pid}\"><a href=\"/volunteer/{pid}\">\
-             <span class=\"rank\">#{rank}</span> \
-             <span class=\"code\">{code}</span> \
-             <span class=\"reason\">{reasons}</span> \
-             <span class=\"assign\">{assign}</span> \
-             <span class=\"attention-bar\" role=\"progressbar\" aria-valuenow=\"{pct}\" aria-valuemin=\"0\" aria-valuemax=\"100\" aria-label=\"Attention {pct} percent\" style=\"width:{pct}%\"></span>\
-             </a></li>",
+            "<li id=\"vol-{pid}\" class=\"{row_cls}\" data-pid=\"{pid}\" data-request=\"{req_attr}\">\
+             <a class=\"vol-card-link\" href=\"/volunteer/{pid}\">\
+               <span class=\"{rank_cls}\">#{rank}</span>\
+               <div class=\"vol-body\">\
+                 <div class=\"vol-top\">\
+                   <span class=\"vol-id-group\"><span class=\"code\">{code}</span>{req_badge}</span>\
+                   <span class=\"vol-vitals\">{hr_pill}{rest_pill}{batt_pill}</span>\
+                 </div>\
+                 {chips_html}\
+                 <div class=\"assign vol-meta\">{meta}</div>\
+                 <span class=\"vol-meter\" aria-hidden=\"true\">\
+                   <span class=\"{bar_cls}\" role=\"progressbar\" aria-valuenow=\"{pct}\" aria-valuemin=\"0\" aria-valuemax=\"100\" aria-label=\"Attention {pct} percent\" style=\"width:{pct}%\"></span>\
+                 </span>\
+               </div>\
+             </a>{row_footer}</li>",
             pid = e.pid,
             rank = rank + 1,
             code = html_escape(&e.code),
-            reasons = html_escape(&reasons),
-            assign = html_escape(&e.assignment),
             pct = pct,
         ));
     }
     if items.is_empty() {
-        items.push_str("<li class=\"empty\">No live participants right now.</li>");
+        items.push_str(
+            "<li class=\"empty\">\
+             <strong>No live participants right now</strong>\
+             <p class=\"muted text-sm mt-1 mb-0\">Participants appear here automatically as soon as their bands connect to the active session.</p>\
+             </li>",
+        );
     }
-    format!("<ol id=\"vol-list\">{items}</ol>")
+    out.push_str(&format!("<ol id=\"vol-list\">{items}</ol>"));
+    out
 }
 
 /// Volunteer tap-through detail (Product §5.4): code, assignment, reason.
@@ -599,7 +890,11 @@ pub fn render_vol_detail(e: &RankedEntry) -> String {
 }
 
 pub(crate) fn html_escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#x27;")
 }
 
 #[cfg(test)]
@@ -732,5 +1027,100 @@ mod tests {
         assert!(!html.contains("signal weak"), "HR present is not weak:\n{html}");
         assert!(html.contains("no zone"), "missing zone is named:\n{html}");
         assert!(html.contains("120 <span>bpm</span>"), "HR value still shown:\n{html}");
+    }
+
+    #[test]
+    fn ack_note_uses_plain_language_and_semantic_classes() {
+        let ok = ack_note(
+            Some(crate::commands::CmdKind::Exercise),
+            crate::protocol::CommandAckStatus::Applied,
+        );
+        assert_eq!(ok.class, "cmd-status-ok");
+        assert!(ok.text.contains("Exercise synced to band"));
+        let html = render_card_with_status(&card_with(Some(115), Some("in")), Some(ok));
+        assert!(html.contains("cmd-status cmd-status-ok"), "green status class:\n{html}");
+        assert!(html.contains("Exercise synced to band"), "plain copy:\n{html}");
+        assert!(!html.contains("acked applied"), "no raw protocol jargon:\n{html}");
+
+        let err = ack_note(
+            Some(crate::commands::CmdKind::Zone),
+            crate::protocol::CommandAckStatus::Error,
+        );
+        assert_eq!(err.class, "cmd-status-error");
+        assert!(err.text.contains("failed to apply zone"));
+    }
+
+    #[test]
+    fn html_escape_prevents_attribute_breakout() {
+        assert_eq!(
+            html_escape(r#"P-"1" <script>'x'&</script>"#),
+            "P-&quot;1&quot; &lt;script&gt;&#x27;x&#x27;&amp;&lt;/script&gt;"
+        );
+    }
+
+    #[test]
+    fn volunteer_list_highlights_urgent_and_call_without_forms() {
+        let entries = vec![
+            RankedEntry {
+                pid: 1,
+                code: "P-0001".to_string(),
+                attention: 0.95,
+                reasons: vec!["urgent help".to_string(), "above zone".to_string()],
+                assignment: "Goblet Squat · 15 reps".to_string(),
+                last_seen_secs_ago: 2,
+                request: Some("urgent".to_string()),
+                hr: Some(158),
+                zone: Some("above".to_string()),
+                zone_range: "100–130 bpm".to_string(),
+                resting: false,
+                stale: false,
+                battery: Some(18),
+                progress: "6/15 reps".to_string(),
+            },
+            RankedEntry {
+                pid: 2,
+                code: "P-0002".to_string(),
+                attention: 0.72,
+                reasons: vec!["needs help (call)".to_string()],
+                assignment: "Walking".to_string(),
+                last_seen_secs_ago: 4,
+                request: Some("call".to_string()),
+                hr: Some(112),
+                zone: Some("in".to_string()),
+                zone_range: "95–125 bpm".to_string(),
+                resting: true,
+                stale: false,
+                battery: Some(80),
+                progress: String::new(),
+            },
+            RankedEntry {
+                pid: 3,
+                code: "P-0003".to_string(),
+                attention: 0.0,
+                reasons: vec![],
+                assignment: "Cycling".to_string(),
+                last_seen_secs_ago: 1,
+                request: None,
+                hr: Some(115),
+                zone: Some("in".to_string()),
+                zone_range: "95–125 bpm".to_string(),
+                resting: false,
+                stale: false,
+                battery: Some(92),
+                progress: String::new(),
+            },
+        ];
+        let html = render_vol_list(&entries);
+        assert!(html.contains("URGENT HELP REQUESTED"), "top urgent banner:\n{html}");
+        assert!(html.contains("HELP REQUESTED"), "top call banner:\n{html}");
+        assert!(html.contains("vol-row-urgent"), "urgent row highlight:\n{html}");
+        assert!(html.contains("vol-row-call"), "call row highlight:\n{html}");
+        assert!(html.contains("158 bpm"), "HR shown:\n{html}");
+        assert!(html.contains("3 live") && html.contains("2 need attention") && html.contains("1 doing fine"));
+        assert!(html.contains("/participants/2/ack"), "volunteer can mark regular call handled:\n{html}");
+        assert!(!html.contains("/participants/1/ack"), "volunteer cannot dismiss urgent:\n{html}");
+        assert!(html.contains("Alert instructor"), "urgent directs volunteer to instructor:\n{html}");
+        let quiet = render_vol_list(&entries[2..]);
+        assert!(!quiet.contains("<form") && !quiet.contains("hx-post"), "no forms when no call active:\n{quiet}");
     }
 }

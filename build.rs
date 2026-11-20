@@ -37,6 +37,7 @@ fn main() {
     println!("cargo:rerun-if-changed=templates");
     println!("cargo:rerun-if-changed=src");
     println!("cargo:rerun-if-changed=static/toast.js");
+    println!("cargo:rerun-if-changed=static/alerts.js");
     println!("cargo:rerun-if-changed=static/chart.js");
     println!("cargo:rerun-if-changed=static/exercise-picker.js");
     println!("cargo:rerun-if-changed=static/liquid-glass.js");

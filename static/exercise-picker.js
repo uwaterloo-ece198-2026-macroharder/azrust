@@ -16,7 +16,7 @@
         core: "reps",
         carry: "timed",
         stretch: "hold",
-        mobility: "none",
+        mobility: "reps",
         cardio: "none",
     };
 

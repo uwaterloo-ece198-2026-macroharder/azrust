@@ -5,22 +5,83 @@
         <meta name="viewport" content="width=device-width,initial-scale=1" />
         {% include "_tw.html" %}
         <title>{{ code }} — Azrust</title>
+        <script src="{{ crate::assets::htmx() }}"></script>
     </head>
     <body>
         {% include "_header.html" %}
-        <main class="max-w-3xl mx-auto p-4">
-            <p class="back-link"><a class="btn btn-ghost btn-sm" href="/volunteer">← Back to list</a></p>
-            <h1 class="font-mono">{{ code }}</h1>
-            <dl>
-                <dt>Assigned</dt>
-                <dd>{{ assignment }}</dd>
-                <dt>Why flagged</dt>
-                <dd>{{ reasons }}</dd>
-                <dt>Attention</dt>
-                <dd>{{ attention }}</dd>
-                <dt>Last seen</dt>
-                <dd>{{ last_seen }}</dd>
-            </dl>
+        <main class="max-w-3xl mx-auto px-[12px] py-4">
+            <p class="back-link"><a class="btn btn-ghost btn-sm" href="/volunteer">← Back to priority list</a></p>
+            {% if has_request %}
+            <div id="vol-detail-alert" class="request {{ request_class }} vol-detail-alert" role="alert">
+                <span>{{ request_banner }}</span>
+                {% if can_ack %}
+                <form
+                    class="ack-form"
+                    method="post"
+                    action="/participants/{{ pid }}/ack"
+                    hx-post="/participants/{{ pid }}/ack"
+                    hx-target="#vol-detail-alert"
+                    hx-swap="outerHTML"
+                >
+                    <button class="btn btn-ghost btn-sm" aria-label="Mark {{ code }}'s help request as handled">✓ Handled</button>
+                </form>
+                {% else if is_urgent %}
+                <span class="vol-req-tag">Alert instructor</span>
+                {% endif %}
+            </div>
+            {% endif %}
+            <section class="card">
+                <div class="vol-detail-head">
+                    <div>
+                        <h1 class="font-mono my-0">{{ code }}</h1>
+                        <p class="subtle text-sm mt-1 mb-0">Last update {{ last_seen }} · Attention {{ attention }}</p>
+                    </div>
+                    <div class="vol-detail-vitals">
+                        <span class="vol-detail-hr">{{ hr }}</span>
+                        <span class="zone {{ zone_class }}">{{ zone_label }}</span>
+                        {% if is_resting %}<span class="rest-badge">😴 Resting</span>{% endif %}
+                    </div>
+                </div>
+                <div class="vol-detail-flags">
+                    <span class="review-stat-label">Why flagged</span>
+                    <div class="vol-chips mt-1">
+                        {% if reasons.is_empty() %}
+                        <span class="vol-chip vol-chip-ok">✓ doing fine</span>
+                        {% else %}
+                        {% for r in reasons %}
+                        <span class="vol-chip {% if r.contains("urgent") || r.contains("above zone") %}vol-chip-danger{% else %}vol-chip-warn{% endif %}">{{ r }}</span>
+                        {% endfor %}
+                        {% endif %}
+                    </div>
+                </div>
+                <dl class="kv mt-3">
+                    <div class="kv-row">
+                        <dt>Assigned exercise</dt>
+                        <dd>{{ assignment }}</dd>
+                    </div>
+                    <div class="kv-row">
+                        <dt>Progress</dt>
+                        <dd>{{ progress }}</dd>
+                    </div>
+                    {% if !zone_range.is_empty() %}
+                    <div class="kv-row">
+                        <dt>Target HR zone</dt>
+                        <dd>{{ zone_range }}</dd>
+                    </div>
+                    {% endif %}
+                    <div class="kv-row">
+                        <dt>Band battery</dt>
+                        <dd>{{ battery }}</dd>
+                    </div>
+                    <div class="kv-row">
+                        <dt>Last seen</dt>
+                        <dd>{{ last_seen }}</dd>
+                    </div>
+                </dl>
+            </section>
+            <p class="advisory">Floor check-in view — volunteers can mark regular calls handled; alert the instructor for urgent requests or exercise/zone changes.</p>
+            <div id="toast" class="hidden" aria-live="polite" role="status"></div>
         </main>
+        <script src="/static/toast.js?v=1"></script>
     </body>
 </html>

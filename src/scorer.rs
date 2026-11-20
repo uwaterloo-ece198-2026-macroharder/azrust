@@ -123,7 +123,22 @@ pub fn from_activity(activity: &Option<serde_json::Value>, stale_secs: u64) -> I
         resting,
     }
 }
+/// True during lower-intensity transition phases where standing/stretching or
+/// heart rates below the working zone are expected rather than a problem.
+pub fn is_gentle_block(block: Option<&str>) -> bool {
+    matches!(block, Some("warmup") | Some("cooldown"))
+}
+
 pub fn score(i: &Input) -> f32 {
+    score_in_block(i, None)
+}
+
+/// Phase-aware attention score: during `warmup` and `cooldown`, standing still
+/// (`idle`) and being below working HR zone are normal and do not inflate the
+/// attention queue; safety flags (`urgent`, `call`, `above`, `stale`, `weak
+/// signal`, `check form`) keep full weight.
+pub fn score_in_block(i: &Input, block: Option<&str>) -> f32 {
+    let gentle = is_gentle_block(block);
     let mut s: f32 = 0.0;
     match i.request {
         Some("urgent") => s += 0.9,
@@ -132,12 +147,12 @@ pub fn score(i: &Input) -> f32 {
     }
     match i.zone {
         Some("above") => s += 0.5,
-        Some("below") => s += 0.25,
+        Some("below") if !gentle => s += 0.25,
         _ => {}
     }
-    // A deliberate rest is not idleness (MacroBand spec: resting flag
-    // distinguishes "I'm resting" from a silent/idle band).
-    let idle = matches!(i.reps, Some(0))
+    // A deliberate rest (or a warm-up/cool-down phase) is not idleness.
+    let idle = !gentle
+        && matches!(i.reps, Some(0))
         && i.intensity.is_none_or(|v| v < 0.05)
         && i.resting != Some(true);
     if idle {
@@ -157,6 +172,12 @@ pub fn score(i: &Input) -> f32 {
 
 /// Plain-language flag reasons for the volunteer view (Product §5.4).
 pub fn reasons(i: &Input) -> Vec<&'static str> {
+    reasons_in_block(i, None)
+}
+
+/// Phase-aware flag reasons matching [`score_in_block`].
+pub fn reasons_in_block(i: &Input, block: Option<&str>) -> Vec<&'static str> {
+    let gentle = is_gentle_block(block);
     let mut r = Vec::new();
     match i.request {
         Some("urgent") => r.push("urgent help"),
@@ -168,10 +189,11 @@ pub fn reasons(i: &Input) -> Vec<&'static str> {
     }
     match i.zone {
         Some("above") => r.push("above zone"),
-        Some("below") => r.push("below zone"),
+        Some("below") if !gentle => r.push("below zone"),
         _ => {}
     }
-    if matches!(i.reps, Some(0))
+    if !gentle
+        && matches!(i.reps, Some(0))
         && i.intensity.is_none_or(|v| v < 0.05)
         && i.resting != Some(true)
     {
@@ -210,5 +232,39 @@ mod zone_tests {
         assert_eq!(zone_word(Some(94), Some(60), None), None);
         // a swapped pair is a data error, not an "above"/"below" answer
         assert_eq!(zone_word(Some(94), Some(120), Some(60)), None);
+    }
+
+    #[test]
+    fn gentle_blocks_soften_idle_and_below_zone_without_hiding_safety_flags() {
+        let base = super::Input {
+            zone: Some("below"),
+            has_hr: true,
+            reps: Some(0),
+            intensity: Some(0.0),
+            quality_avg: None,
+            stale_secs: 0,
+            request: None,
+            resting: Some(false),
+        };
+        // Working phase: below (0.25) + idle (0.3) = 0.55.
+        assert!((super::score_in_block(&base, Some("strength")) - 0.55).abs() < 1e-5);
+        assert_eq!(
+            super::reasons_in_block(&base, Some("strength")),
+            vec!["below zone", "idle"]
+        );
+        // Warm-up / Cool-down: calm (0.0), no false alarms.
+        assert_eq!(super::score_in_block(&base, Some("warmup")), 0.0);
+        assert_eq!(super::score_in_block(&base, Some("cooldown")), 0.0);
+        assert!(super::reasons_in_block(&base, Some("cooldown")).is_empty());
+
+        // Above zone and help calls still fire at full weight during cool-down.
+        let urgent = super::Input {
+            zone: Some("above"),
+            request: Some("urgent"),
+            ..base
+        };
+        assert_eq!(super::score_in_block(&urgent, Some("cooldown")), 1.0);
+        let rs = super::reasons_in_block(&urgent, Some("cooldown"));
+        assert!(rs.contains(&"urgent help") && rs.contains(&"above zone"));
     }
 }

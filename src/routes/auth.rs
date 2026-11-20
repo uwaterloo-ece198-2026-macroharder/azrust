@@ -258,7 +258,7 @@ pub async fn login(
             state.turnstile.is_enabled(),
         ));
     };
-    if role != "instructor" && role != "volunteer" {
+    if role != "admin" && role != "instructor" && role != "volunteer" {
         tracing::warn!(username = %username, role = %role, "login rejected: wrong_role (browser login is staff-only)");
         return Ok(login_failure(
             &headers,
@@ -420,16 +420,20 @@ pub async fn app_login(
         tracing::warn!(username = %b.username, detail = e.message(), "app_login rejected: turnstile");
         return Err(e);
     }
-    let row: Option<(i64, String)> =
-        sqlx::query_as("SELECT id, password_hash FROM users WHERE username = $1")
+    let row: Option<(i64, String, String)> =
+        sqlx::query_as("SELECT id, role, password_hash FROM users WHERE username = $1")
             .bind(&b.username)
             .fetch_optional(&state.pool)
             .await
             .map_err(|e| AppError::Internal(e.to_string()))?;
-    let Some((user_id, hash)) = row else {
+    let Some((user_id, role, hash)) = row else {
         tracing::warn!(username = %b.username, "app_login rejected: unknown_user");
         return Err(AppError::Unauthorized("invalid credentials".to_string()));
     };
+    if role != "participant" {
+        tracing::warn!(username = %b.username, role = %role, "app_login rejected: wrong_role");
+        return Err(AppError::Unauthorized("invalid credentials".to_string()));
+    }
     let pw = b.password.clone();
     let ok = tokio::task::spawn_blocking(move || password::verify(&hash, &pw))
         .await

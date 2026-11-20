@@ -91,3 +91,29 @@ pub async fn revoke(pool: &sqlx::PgPool, hash: &str) -> Result<(), sqlx::Error> 
         .await
         .map(|_| ())
 }
+
+/// Revoke every active session token for a user (used on admin password reset
+/// or role downgrade so old sessions cannot linger).
+pub async fn revoke_all_for_user(pool: &sqlx::PgPool, user_id: i64) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM auth_tokens WHERE user_id = $1")
+        .bind(user_id)
+        .execute(pool)
+        .await
+        .map(|_| ())
+}
+
+/// Revoke all sessions for a user except the caller's current token (used on
+/// self-service password change so other devices are signed out without
+/// kicking the active browser).
+pub async fn revoke_others_for_user(
+    pool: &sqlx::PgPool,
+    user_id: i64,
+    keep_hash: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM auth_tokens WHERE user_id = $1 AND token_hash <> $2")
+        .bind(user_id)
+        .bind(keep_hash)
+        .execute(pool)
+        .await
+        .map(|_| ())
+}

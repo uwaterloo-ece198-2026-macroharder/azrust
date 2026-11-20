@@ -9,7 +9,7 @@
     </head>
     <body>
         {% include "_header.html" %}
-        <main class="max-w-4xl mx-auto px-[12px] py-4">
+        <main class="max-w-5xl mx-auto px-[12px] py-4">
             <h1>Participants</h1>
             <details class="create-drawer">
                 <summary class="btn btn-primary btn-sm">+ Add participant</summary>
@@ -45,78 +45,85 @@
                         <th>Rest</th>
                         <th>Max</th>
                         <th>Device</th>
-                        <th></th>
+                        <th>Actions</th>
                     </tr>
                 </thead>
                 <tbody id="p-rows">
                     {% for p in rows %}
                     <tr>
-                        <td>{{ p.code }}</td>
-                        <td>{{ p.rest }}</td>
-                        <td>{{ p.max }}</td>
-                        <td>{{ p.device }}</td>
-                        <td>
-                            <button
-                                class="btn btn-ghost btn-sm"
-                                type="button"
-                                onclick="document.getElementById('edit-p-{{ p.id }}').classList.toggle('hidden')"
-                            >Edit</button
-                            ><button
-                                class="btn btn-ghost btn-sm"
-                                type="button"
-                                onclick="document.getElementById('link-p-{{ p.id }}').classList.toggle('hidden')"
-                            >Link</button
-                            >{% if p.linked %}<form
-                                method="post"
-                                action="/admin/participants/{{ p.id }}/unlink"
-                                hx-post="/admin/participants/{{ p.id }}/unlink"
-                                hx-confirm="Unlink band from {{ p.code }}?"
-                                hx-target="closest tr"
-                                hx-swap="outerHTML"
-                            >
-                                <button class="btn btn-ghost btn-sm">Unlink</button>
-                            </form>{% endif %}<form
-                                method="post"
-                                action="/admin/participants/{{ p.id }}/archive"
-                                hx-post="/admin/participants/{{ p.id }}/archive"
-                                hx-confirm="Archive {{ p.code }}?"
-                                hx-target="closest tr"
-                                hx-swap="outerHTML"
-                            >
-                                <button class="btn btn-ghost btn-sm">Archive</button>
-                            </form>
+                        <td class="font-mono td-primary"><a href="/participants/{{ p.id }}">{{ p.code }}</a></td>
+                        <td data-label="Rest">{{ p.rest }}</td>
+                        <td data-label="Max">{{ p.max }}</td>
+                        <td class="font-mono" data-label="Band">{{ p.device }}</td>
+                        <td class="td-actions">
+                            <div class="row-actions">
+                                <button
+                                    class="btn btn-ghost btn-sm"
+                                    type="button"
+                                    onclick="var e=document.getElementById('edit-p-{{ p.id }}'),l=document.getElementById('link-p-{{ p.id }}');if(l)l.classList.add('hidden');e.classList.toggle('hidden');"
+                                >Edit</button>
+                                <button
+                                    class="btn btn-ghost btn-sm"
+                                    type="button"
+                                    onclick="var l=document.getElementById('link-p-{{ p.id }}'),e=document.getElementById('edit-p-{{ p.id }}');if(e)e.classList.add('hidden');l.classList.toggle('hidden');"
+                                >Link</button>
+                                {% if p.linked %}<form
+                                    method="post"
+                                    action="/admin/participants/{{ p.id }}/unlink"
+                                    hx-post="/admin/participants/{{ p.id }}/unlink"
+                                    hx-confirm="Unlink band from {{ p.code }}?"
+                                    hx-target="closest tr"
+                                    hx-swap="outerHTML"
+                                >
+                                    <button class="btn btn-ghost btn-sm">Unlink</button>
+                                </form>{% endif %}
+                                <form
+                                    method="post"
+                                    action="/admin/participants/{{ p.id }}/archive"
+                                    hx-post="/admin/participants/{{ p.id }}/archive"
+                                    hx-confirm="Archive {{ p.code }}? Any linked band will be unlinked."
+                                    hx-target="closest tr"
+                                    hx-swap="outerHTML"
+                                >
+                                    <button class="btn btn-ghost btn-sm btn-subtle-danger">Archive</button>
+                                </form>
+                            </div>
                             <form
                                 id="edit-p-{{ p.id }}"
-                                class="hidden"
+                                class="row-inline-form hidden"
                                 method="post"
                                 action="/admin/participants/{{ p.id }}/update"
                                 hx-post="/admin/participants/{{ p.id }}/update"
                                 hx-target="closest tr"
                                 hx-swap="outerHTML"
                             >
-                                <input class="field" name="rest_hr" type="number" placeholder="rest HR" aria-label="Rest HR" /><input
+                                <input class="field" name="rest_hr" type="number" value="{{ p.rest_val }}" placeholder="rest HR" aria-label="Rest HR" /><input
                                     class="field"
                                     name="max_hr"
                                     type="number"
+                                    value="{{ p.max_val }}"
                                     placeholder="max HR"
                                     aria-label="Max HR"
                                 /><button class="btn btn-primary btn-sm">Save</button>
+                                <button class="btn btn-ghost btn-sm" type="button" onclick="this.form.classList.add('hidden')">Cancel</button>
                             </form>
                             <form
                                 id="link-p-{{ p.id }}"
-                                class="hidden"
+                                class="row-inline-form hidden"
                                 method="post"
                                 action="/admin/participants/{{ p.id }}/link"
                                 hx-post="/admin/participants/{{ p.id }}/link"
                                 hx-target="closest tr"
                                 hx-swap="outerHTML"
                             >
-                                <input class="field" name="hw_id" placeholder="hardware ID" aria-label="Hardware ID" /><input
+                                <input class="field" name="hw_id" placeholder="hardware ID" aria-label="Hardware ID" required /><input
                                     class="field"
                                     name="device_token"
                                     placeholder="device token"
                                     aria-label="Device token"
+                                    required
                                 /><button class="btn btn-primary btn-sm">Link</button>
+                                <button class="btn btn-ghost btn-sm" type="button" onclick="this.form.classList.add('hidden')">Cancel</button>
                             </form>
                         </td>
                     </tr>
@@ -133,23 +140,25 @@
                         <th>Code</th>
                         <th>Rest</th>
                         <th>Max</th>
-                        <th></th>
+                        <th>Actions</th>
                     </tr>
                 </thead>
                 <tbody id="p-archived">{% for p in archived %}<tr>
-                        <td>{{ p.code }}</td>
-                        <td>{{ p.rest }}</td>
-                        <td>{{ p.max }}</td>
-                        <td>
-                            <form
-                                method="post"
-                                action="/admin/participants/{{ p.id }}/unarchive"
-                                hx-post="/admin/participants/{{ p.id }}/unarchive"
-                                hx-target="closest tr"
-                                hx-swap="outerHTML"
-                            >
-                                <button class="btn btn-ghost btn-sm">Restore</button>
-                            </form>
+                        <td class="font-mono td-primary">{{ p.code }}</td>
+                        <td data-label="Rest">{{ p.rest }}</td>
+                        <td data-label="Max">{{ p.max }}</td>
+                        <td class="td-actions">
+                            <div class="row-actions">
+                                <form
+                                    method="post"
+                                    action="/admin/participants/{{ p.id }}/unarchive"
+                                    hx-post="/admin/participants/{{ p.id }}/unarchive"
+                                    hx-target="closest tr"
+                                    hx-swap="outerHTML"
+                                >
+                                    <button class="btn btn-ghost btn-sm">Restore</button>
+                                </form>
+                            </div>
                         </td>
                     </tr>{% endfor %}</tbody>
             </table>

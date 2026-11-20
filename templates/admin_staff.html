@@ -9,8 +9,33 @@
     </head>
     <body>
         {% include "_header.html" %}
-        <main class="max-w-4xl mx-auto px-[12px] py-4">
-            <h1>Staff</h1>
+        <main class="max-w-5xl mx-auto px-[12px] py-4">
+            <div class="section-head">
+                <h1 class="my-0">Staff &amp; roles</h1>
+                <a class="btn btn-ghost btn-sm" href="/account">Change my password</a>
+            </div>
+
+            <section class="role-cards" aria-label="Role permissions">
+                <div class="card role-card">
+                    <span class="pill pill-admin">Admin</span>
+                    <p class="text-sm subtle mt-2 mb-0">Full control — manage staff roles &amp; password resets, plus all sessions, participants, and devices.</p>
+                </div>
+                <div class="card role-card">
+                    <span class="pill pill-accent">Instructor</span>
+                    <p class="text-sm subtle mt-2 mb-0">Runs classes — live dashboard, exercises, HR zones, session reviews &amp; exports, participants, and devices.</p>
+                </div>
+                <div class="card role-card">
+                    <span class="pill pill-neutral">Volunteer</span>
+                    <p class="text-sm subtle mt-2 mb-0">Floor support only — read-only live priority queue and urgent/help call alerts.</p>
+                </div>
+            </section>
+
+            {% if !has_admin %}
+            <div class="advisory" role="status">
+                <strong>No admin account exists yet.</strong> Create an admin or promote an account below to enable admin-only role and password-reset controls.
+            </div>
+            {% endif %}
+
             <details class="create-drawer">
                 <summary class="btn btn-primary btn-sm">+ Add staff</summary>
                 <form
@@ -26,34 +51,121 @@
                         class="field"
                         name="password"
                         type="password"
-                        placeholder="password"
+                        placeholder="password (min 6 chars)"
                         aria-label="Password"
+                        minlength="6"
                         required
                     /><select name="role" class="field" aria-label="Role">
-                        <option value="instructor">instructor</option>
-                        <option value="volunteer">volunteer</option></select
+                        {% if can_manage_all %}<option value="admin">Admin</option>{% endif %}
+                        <option value="instructor" selected>Instructor</option>
+                        <option value="volunteer">Volunteer</option></select
                     ><button class="btn btn-primary">Create</button>
                 </form>
             </details>
+
+            {% if !can_manage_all %}
+            <p class="subtle text-sm">
+                Signed in as <strong>instructor</strong>. Only an <strong>admin</strong> can change roles, reset other staff passwords, or remove accounts.
+            </p>
+            {% endif %}
+
             <div class="tbl-wrap">
             <table class="tbl">
                 <thead>
                     <tr>
                         <th>Username</th>
                         <th>Role</th>
+                        <th>Created</th>
+                        <th>Actions</th>
                     </tr>
                 </thead>
                 <tbody id="s-rows">
                     {% for s in rows %}
                     <tr>
-                        <td>{{ s.username }}</td>
-                        <td>{{ s.role }}</td>
+                        <td class="td-primary">
+                            <span class="font-mono">{{ s.username }}</span>
+                            {% if s.is_self %}<span class="pill pill-neutral ml-1">you</span>{% endif %}
+                        </td>
+                        <td class="td-badge"><span class="pill {{ s.role_class }} capitalize">{{ s.role }}</span></td>
+                        <td class="text-sm muted" data-label="Added">{{ s.created }}</td>
+                        <td class="td-actions">
+                            <div class="row-actions">
+                                {% if can_manage_all %}
+                                <button
+                                    class="btn btn-ghost btn-sm"
+                                    type="button"
+                                    onclick="var r=document.getElementById('role-s-{{ s.id }}'),p=document.getElementById('pw-s-{{ s.id }}');if(p)p.classList.add('hidden');r.classList.toggle('hidden');"
+                                >Role</button>
+                                <button
+                                    class="btn btn-ghost btn-sm"
+                                    type="button"
+                                    onclick="var p=document.getElementById('pw-s-{{ s.id }}'),r=document.getElementById('role-s-{{ s.id }}');if(r)r.classList.add('hidden');p.classList.toggle('hidden');"
+                                >Reset password</button>
+                                {% if !s.is_self %}
+                                <form
+                                    method="post"
+                                    action="/admin/staff/{{ s.id }}/delete"
+                                    hx-post="/admin/staff/{{ s.id }}/delete"
+                                    hx-confirm="Remove staff account {{ s.username }}? This signs them out immediately."
+                                    hx-target="closest tr"
+                                    hx-swap="outerHTML"
+                                >
+                                    <button class="btn btn-ghost btn-sm btn-subtle-danger">Remove</button>
+                                </form>
+                                {% endif %}
+                                {% else if s.is_self %}
+                                <a class="btn btn-ghost btn-sm" href="/account">Change password</a>
+                                {% else %}
+                                <span class="text-sm muted">Admin only</span>
+                                {% endif %}
+                            </div>
+                            {% if can_manage_all %}
+                            <form
+                                id="role-s-{{ s.id }}"
+                                class="row-inline-form hidden"
+                                method="post"
+                                action="/admin/staff/{{ s.id }}/role"
+                                hx-post="/admin/staff/{{ s.id }}/role"
+                                hx-target="closest tr"
+                                hx-swap="outerHTML"
+                            >
+                                <select class="field" name="role" aria-label="Role for {{ s.username }}">
+                                    <option value="admin" {% if s.role == "admin" %}selected{% endif %}>Admin</option>
+                                    <option value="instructor" {% if s.role == "instructor" %}selected{% endif %}>Instructor</option>
+                                    <option value="volunteer" {% if s.role == "volunteer" %}selected{% endif %}>Volunteer</option>
+                                </select>
+                                <button class="btn btn-primary btn-sm">Save role</button>
+                                <button class="btn btn-ghost btn-sm" type="button" onclick="this.form.classList.add('hidden')">Cancel</button>
+                            </form>
+                            <form
+                                id="pw-s-{{ s.id }}"
+                                class="row-inline-form hidden"
+                                method="post"
+                                action="/admin/staff/{{ s.id }}/password"
+                                hx-post="/admin/staff/{{ s.id }}/password"
+                                hx-swap="none"
+                                hx-on::after-request="if(event.detail.successful && event.detail.xhr.getResponseHeader('HX-Reswap') !== 'none'){this.reset();this.classList.add('hidden');}"
+                            >
+                                <input
+                                    class="field"
+                                    name="password"
+                                    type="password"
+                                    placeholder="new password (min 6 chars)"
+                                    aria-label="New password for {{ s.username }}"
+                                    minlength="6"
+                                    required
+                                />
+                                <button class="btn btn-primary btn-sm">Set password</button>
+                                <button class="btn btn-ghost btn-sm" type="button" onclick="this.form.classList.add('hidden')">Cancel</button>
+                            </form>
+                            {% endif %}
+                        </td>
                     </tr>
                     {% endfor %}
                 </tbody>
             </table>
             </div>
-            <!-- Feedback toast for create results (see /static/toast.js). -->
+            <!-- Feedback toast for staff management results (see /static/toast.js). -->
             <div id="toast" class="hidden" aria-live="polite" role="status"></div>
         </main>
         <script src="/static/toast.js?v=1"></script>

@@ -27,12 +27,33 @@ pub enum Dispatch {
     Queued,
 }
 
+/// Kind of instructor-facing command last sent to a band (used to render clear
+/// sync feedback on cards and detail panels instead of raw "acked applied").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CmdKind {
+    Exercise,
+    Zone,
+    Block,
+}
+
+impl CmdKind {
+    fn from_command(cmd: &Command) -> Option<Self> {
+        match cmd {
+            Command::SetExercise { .. } => Some(Self::Exercise),
+            Command::SetZone { .. } => Some(Self::Zone),
+            Command::SetBlock { .. } => Some(Self::Block),
+            Command::Cue { .. } => None,
+        }
+    }
+}
+
 struct Slot {
     watcher: watch::Sender<u64>,
     tx: Option<tokio::sync::mpsc::UnboundedSender<ServerMessage>>,
     pending: VecDeque<PendingCmd>,
     last_ack: Option<(i64, CommandAckStatus)>,
     last_cmd_id: Option<i64>,
+    last_cmd_kind: Option<CmdKind>,
     last_zone: Option<String>,
     last_over_zone_cue: Option<Instant>,
 }
@@ -46,6 +67,7 @@ impl Slot {
             pending: VecDeque::new(),
             last_ack: None,
             last_cmd_id: None,
+            last_cmd_kind: None,
             last_zone: None,
             last_over_zone_cue: None,
         }
@@ -56,10 +78,27 @@ impl Slot {
 /// Single live socket per device; newer connections revoke older ones (4409).
 /// All critical sections are tiny and never cross an await, so a plain
 /// std mutex keeps every method synchronous.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct CmdRegistry {
     inner: Arc<Mutex<HashMap<i64, Slot>>>,
     next_id: Arc<AtomicI64>,
+}
+
+impl Default for CmdRegistry {
+    fn default() -> Self {
+        // Seed cmd_id from wall clock inside positive i32 range so server
+        // restarts do not collide with the band's 16-entry int32_t dedup
+        // ring buffer (MacroBand band_protocol.cpp::g_recent_cmds).
+        let centis = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| (d.as_millis() / 10) as u64)
+            .unwrap_or(0);
+        let seed = ((centis % 100_000_000) * 10) as i64;
+        Self {
+            inner: Arc::new(Mutex::new(HashMap::new())),
+            next_id: Arc::new(AtomicI64::new(seed)),
+        }
+    }
 }
 
 impl CmdRegistry {
@@ -100,8 +139,9 @@ impl CmdRegistry {
         let cmd_id = self.next_cmd_id();
         let mut map = self.lock();
         let slot = map.entry(device_id).or_insert_with(Slot::new);
-        if !matches!(cmd, Command::Cue { .. }) {
+        if let Some(kind) = CmdKind::from_command(&cmd) {
             slot.last_cmd_id = Some(cmd_id);
+            slot.last_cmd_kind = Some(kind);
         }
         let msg = || ServerMessage::Command {
             cmd_id,
@@ -177,16 +217,24 @@ impl CmdRegistry {
             .and_then(|s| s.last_ack)
     }
 
-    /// Status of the last ack when it acknowledges the latest non-cue command
-    /// dispatched to this device (avoids showing stale acks after a newer send).
-    pub fn latest_ack_status(&self, device_id: i64) -> Option<CommandAckStatus> {
+    /// Kind + status of the last ack when it acknowledges the latest non-cue
+    /// command dispatched to this device (avoids showing stale acks after a
+    /// newer send).
+    pub fn latest_ack(&self, device_id: i64) -> Option<(Option<CmdKind>, CommandAckStatus)> {
         let map = self.lock();
         let slot = map.get(&device_id)?;
         let (ack_id, status) = slot.last_ack?;
         match slot.last_cmd_id {
             Some(last_id) if last_id != ack_id => None,
-            _ => Some(status),
+            Some(_) => Some((slot.last_cmd_kind, status)),
+            None => Some((None, status)),
         }
+    }
+
+    /// Status of the last ack when it acknowledges the latest non-cue command
+    /// dispatched to this device (avoids showing stale acks after a newer send).
+    pub fn latest_ack_status(&self, device_id: i64) -> Option<CommandAckStatus> {
+        self.latest_ack(device_id).map(|(_, status)| status)
     }
 }
 
@@ -234,6 +282,51 @@ mod tests {
         assert_eq!(
             reg.evaluate_zone_cue(1, Some("below"), t0 + Duration::from_secs(55)),
             Some(CUE_EASE_OFF)
+        );
+    }
+
+    #[test]
+    fn latest_ack_tracks_command_kind_and_clears_when_superseded() {
+        let reg = CmdRegistry::default();
+        let (z_id, _) = reg.dispatch(1, Command::SetZone { low_bpm: 100, high_bpm: 140 });
+        assert_eq!(reg.latest_ack(1), None);
+
+        reg.record_ack(1, z_id, CommandAckStatus::Applied);
+        assert_eq!(reg.latest_ack(1), Some((Some(CmdKind::Zone), CommandAckStatus::Applied)));
+
+        // Cue commands do not clear or overwrite the instructor command ack.
+        let _ = reg.dispatch(1, Command::Cue { kind: CUE_OVER_ZONE.to_string() });
+        assert_eq!(reg.latest_ack(1), Some((Some(CmdKind::Zone), CommandAckStatus::Applied)));
+
+        // A newer instructor command clears the old ack until it is acked itself.
+        let (ex_id, _) = reg.dispatch(
+            1,
+            Command::SetExercise {
+                exercise: "Squat".to_string(),
+                category: None,
+                tracking: None,
+                target_reps: Some(12),
+            },
+        );
+        assert_eq!(reg.latest_ack(1), None);
+
+        reg.record_ack(1, ex_id, CommandAckStatus::Applied);
+        assert_eq!(
+            reg.latest_ack(1),
+            Some((Some(CmdKind::Exercise), CommandAckStatus::Applied))
+        );
+    }
+
+    #[test]
+    fn cmd_ids_are_positive_monotonic_and_fit_band_int32() {
+        let reg = CmdRegistry::default();
+        let a = reg.next_cmd_id();
+        let b = reg.next_cmd_id();
+        assert!(a >= 1, "cmd_id must be positive, got {a}");
+        assert_eq!(b, a + 1, "cmd_id must increment monotonically");
+        assert!(
+            b < i32::MAX as i64,
+            "cmd_id must fit in MacroBand int32_t, got {b}"
         );
     }
 }

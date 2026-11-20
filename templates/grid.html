@@ -11,7 +11,7 @@
     <body hx-ext="sse">
         {% include "_header.html" %}
         {% include "_session_header.html" %}
-        <main class="max-w-7xl mx-auto px-[10px] py-4">
+        <main class="max-w-7xl mx-auto px-[8px] sm:px-[10px] py-2.5 sm:py-3.5">
         <div class="controls">
             <div class="controls-row">
                 <div class="filter-bar" role="group" aria-label="Filter cards">
@@ -22,16 +22,29 @@
                     <button type="button" class="filter-chip" data-filter="stale" aria-pressed="false">Stale</button>
                 </div>
                 <div class="controls-right">
+                    <span id="sse-status" class="pill pill-warn hidden" role="status" aria-live="polite">◌ Reconnecting…</span>
                     <button type="button" id="requests-pill" class="requests-pill hidden" aria-live="polite"></button>
+                    <input
+                        id="grid-search"
+                        type="search"
+                        class="field field-compact grid-search"
+                        placeholder="Find code or exercise…"
+                        aria-label="Filter participants by code or exercise"
+                        autocomplete="off"
+                    />
                     <label class="sort-wrap"
-                        ><span class="sr-only sm:not-sr-only">Sort</span>
+                        ><span class="sr-only">Sort</span>
                         <select id="sort" class="field field-compact" aria-label="Sort cards">
                             <option value="stable">Stable</option>
                             <option value="need">By need</option>
                         </select></label
                     >
+                    <button type="button" id="alert-toggle" class="icon-pill alert-toggle-btn" data-alerts="on" aria-pressed="true" aria-label="Audio & browser alerts on" title="Audio & browser alerts on">
+                        <svg class="i-bell-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+                        <svg class="i-bell-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.73 21a2 2 0 0 1-3.46 0"/><path d="M18.63 13A17.9 17.9 0 0 1 18 8"/><path d="M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14"/><path d="M18 8a6 6 0 0 0-9.33-5"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
+                    </button>
                     <button type="button" id="bulk-toggle" class="btn btn-ghost btn-sm" aria-expanded="false" aria-controls="bulk-bar">
-                        Group assign
+                        Group<span class="bulk-label-extra"> assign</span><span id="bulk-toggle-badge" class="hidden"></span>
                     </button>
                 </div>
             </div>
@@ -98,6 +111,10 @@
             sse-swap="snapshot"
         >
             {{ cards|safe }}
+        </div>
+        <div id="filter-empty" class="card filter-empty hidden" role="status">
+            <span id="filter-empty-text">No participants match this filter.</span>
+            <button type="button" id="filter-reset" class="btn btn-ghost btn-sm">Show all</button>
         </div>
         <!-- Card/location deltas are OOB-only: hx-swap="none" means the
              main swap is a no-op and just the out-of-band card patch
@@ -236,13 +253,26 @@
                     cardIsEditing,
                 );
             }
-            // ---- Quick grid filters & active-request summary pill (D5) ----
+            // ---- Quick grid filters, search & active-request summary pill (D5) ----
             var activeFilter = "all";
+            var searchQuery = "";
             var filterBtns = Array.prototype.slice.call(
                 document.querySelectorAll(".filter-chip[data-filter]"),
             );
             var reqPill = document.getElementById("requests-pill");
+            var searchInput = document.getElementById("grid-search");
+            var filterEmpty = document.getElementById("filter-empty");
+            var filterReset = document.getElementById("filter-reset");
+            var sseStatus = document.getElementById("sse-status");
+            function cardMatchesSearch(card, q) {
+                if (!q) return true;
+                var codeEl = card.querySelector(".code");
+                var assignEl = card.querySelector(".assign");
+                var hay = ((codeEl ? codeEl.textContent : "") + " " + (assignEl ? assignEl.textContent : "")).toLowerCase();
+                return hay.indexOf(q) !== -1;
+            }
             function cardMatchesFilter(card, f) {
+                if (!cardMatchesSearch(card, searchQuery)) return false;
                 if (f === "all") return true;
                 if (f === "help") {
                     var req = card.dataset.request || "";
@@ -254,14 +284,66 @@
                 return true;
             }
             function applyFilter() {
+                var total = 0;
+                var shown = 0;
                 grid.querySelectorAll("[id^=card-]").forEach(function (card) {
+                    total++;
                     var show = cardMatchesFilter(card, activeFilter);
+                    if (show) shown++;
                     card.classList.toggle("filter-hidden", !show);
                 });
                 filterBtns.forEach(function (btn) {
                     btn.setAttribute("aria-pressed", btn.dataset.filter === activeFilter ? "true" : "false");
                 });
+                if (filterEmpty) {
+                    filterEmpty.classList.toggle("hidden", !(total > 0 && shown === 0));
+                }
             }
+            if (searchInput) {
+                searchInput.addEventListener("input", function () {
+                    searchQuery = (searchInput.value || "").trim().toLowerCase();
+                    applyFilter();
+                });
+            }
+            if (filterReset) {
+                filterReset.addEventListener("click", function () {
+                    activeFilter = "all";
+                    searchQuery = "";
+                    if (searchInput) searchInput.value = "";
+                    applyFilter();
+                });
+            }
+            if (sseStatus) {
+                document.body.addEventListener("htmx:sseError", function () {
+                    sseStatus.classList.remove("hidden");
+                });
+                document.body.addEventListener("htmx:sseOpen", function () {
+                    sseStatus.classList.add("hidden");
+                });
+                document.body.addEventListener("htmx:sseMessage", function () {
+                    sseStatus.classList.add("hidden");
+                });
+            }
+            document.addEventListener("keydown", function (e) {
+                if (e.key !== "Escape") return;
+                if (searchInput && document.activeElement === searchInput && searchInput.value) {
+                    searchInput.value = "";
+                    searchQuery = "";
+                    applyFilter();
+                    return;
+                }
+                var closedForm = false;
+                grid.querySelectorAll(".zone-form:not(.hidden), .assign-form:not(.hidden)").forEach(function (f) {
+                    f.classList.add("hidden");
+                    closedForm = true;
+                });
+                if (closedForm) {
+                    flushDeferredSnapshot();
+                } else if (bulkOpen) {
+                    bulkOpen = false;
+                    updateBulkDrawer();
+                }
+            });
             function refreshRequestSummary() {
                 if (!reqPill) return;
                 var urgents = 0;
@@ -375,7 +457,11 @@
                 if (bulkToggle) {
                     bulkToggle.setAttribute("aria-expanded", bulkOpen ? "true" : "false");
                     bulkToggle.classList.toggle("is-active", bulkOpen || n > 0);
-                    bulkToggle.textContent = n > 0 ? "Group assign (" + n + ")" : "Group assign";
+                    var badge = document.getElementById("bulk-toggle-badge");
+                    if (badge) {
+                        badge.textContent = n > 0 ? " (" + n + ")" : "";
+                        badge.classList.toggle("hidden", n === 0);
+                    }
                 }
             }
             if (bulkToggle) {
@@ -546,16 +632,353 @@
             var t0 = Date.parse(
                 document.querySelector("[data-started]").dataset.started,
             );
-            setInterval(function () {
+            function updateElapsed() {
+                var el = document.getElementById("elapsed");
+                if (!el || !isFinite(t0)) return;
                 var s = Math.max(0, Math.floor((Date.now() - t0) / 1000));
                 var h = Math.floor(s / 3600);
                 var m = Math.floor((s % 3600) / 60);
                 var sec = s % 60;
-                document.getElementById("elapsed").textContent =
+                el.textContent =
                     (h > 0 ? h + ":" + String(m).padStart(2, "0") : m) +
                     ":" +
                     String(sec).padStart(2, "0");
-            }, 1000);
+            }
+            updateElapsed();
+            setInterval(updateElapsed, 1000);
+            // ---- Apple Liquid Glass spring-gliding + draggable block selector ----
+            (function () {
+                var seg = document.querySelector("#session-header .block-buttons");
+                if (!seg) return;
+                var slider = seg.querySelector(".seg-slider");
+                var btns = Array.prototype.slice.call(seg.querySelectorAll("button[data-block]"));
+                if (!slider || !btns.length) return;
+
+                var reducedMotion =
+                    window.matchMedia &&
+                    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+                // Critically-to-slightly-underdamped spring (UIKit feel: brisk
+                // glide with subtle tactile settle + velocity-coupled liquid
+                // stretch and refractive glass lift).
+                var STIFFNESS = 320;
+                var DAMPING = 26;
+                var LIFT_STIFFNESS = 260;
+                var LIFT_DAMPING = 24;
+
+                var cur = { x: 0, y: 0, w: 0, h: 0, lift: 0 };
+                var vel = { x: 0, y: 0, w: 0, h: 0, lift: 0 };
+                var tgt = { x: 0, y: 0, w: 0, h: 0, lift: 0 };
+                var rafId = 0;
+                var lastT = 0;
+                var dragging = false;
+                var didDrag = false;
+                var suppressClick = false;
+                var pointerId = null;
+                var downX = 0;
+                var downY = 0;
+                var grabOffsetX = 0;
+                var prevActive = null;
+                var lastSegW = 0;
+                var lastSegH = 0;
+                var liftDropTimer = 0;
+
+                function activeBtn() {
+                    return seg.querySelector('button[aria-pressed="true"]') || btns[0];
+                }
+
+                function btnBox(btn) {
+                    return {
+                        x: btn.offsetLeft,
+                        y: btn.offsetTop,
+                        w: btn.offsetWidth,
+                        h: btn.offsetHeight,
+                    };
+                }
+
+                function renderThumb() {
+                    var speed = Math.min(Math.hypot(vel.x, vel.y) / 1500, 1);
+                    var lift = Math.max(0, Math.min(1.3, cur.lift));
+                    var sx = 1 + speed * 0.11 + lift * 0.04;
+                    var sy = 1 - speed * 0.05 + lift * 0.11;
+                    slider.style.width = cur.w.toFixed(2) + "px";
+                    slider.style.height = cur.h.toFixed(2) + "px";
+                    slider.style.transform =
+                        "translate3d(" +
+                        cur.x.toFixed(2) +
+                        "px," +
+                        cur.y.toFixed(2) +
+                        "px,0) scale(" +
+                        sx.toFixed(4) +
+                        "," +
+                        sy.toFixed(4) +
+                        ")";
+                    slider.style.opacity = "1";
+                    slider.style.setProperty("--lg-lift", lift.toFixed(3));
+                    slider.classList.toggle("is-lifted", lift > 0.12 || speed > 0.06);
+                }
+
+                function snapTo(btn) {
+                    if (!btn) return;
+                    var b = btnBox(btn);
+                    cur.x = tgt.x = b.x;
+                    cur.y = tgt.y = b.y;
+                    cur.w = tgt.w = b.w;
+                    cur.h = tgt.h = b.h;
+                    cur.lift = tgt.lift = 0;
+                    vel.x = vel.y = vel.w = vel.h = vel.lift = 0;
+                    if (rafId) {
+                        cancelAnimationFrame(rafId);
+                        rafId = 0;
+                    }
+                    renderThumb();
+                }
+
+                function step(now) {
+                    var dt = lastT ? Math.min((now - lastT) / 1000, 0.032) : 0.016;
+                    lastT = now;
+
+                    ["x", "y", "w", "h"].forEach(function (k) {
+                        var force = (tgt[k] - cur[k]) * STIFFNESS - vel[k] * DAMPING;
+                        vel[k] += force * dt;
+                        cur[k] += vel[k] * dt;
+                    });
+                    var lForce = (tgt.lift - cur.lift) * LIFT_STIFFNESS - vel.lift * LIFT_DAMPING;
+                    vel.lift += lForce * dt;
+                    cur.lift += vel.lift * dt;
+
+                    renderThumb();
+
+                    var settled =
+                        !dragging &&
+                        Math.abs(tgt.x - cur.x) < 0.15 &&
+                        Math.abs(tgt.y - cur.y) < 0.15 &&
+                        Math.abs(tgt.w - cur.w) < 0.15 &&
+                        Math.abs(tgt.h - cur.h) < 0.15 &&
+                        Math.abs(tgt.lift - cur.lift) < 0.008 &&
+                        Math.abs(vel.x) < 0.5 &&
+                        Math.abs(vel.y) < 0.5 &&
+                        Math.abs(vel.w) < 0.5 &&
+                        Math.abs(vel.lift) < 0.02;
+
+                    if (settled) {
+                        cur.x = tgt.x;
+                        cur.y = tgt.y;
+                        cur.w = tgt.w;
+                        cur.h = tgt.h;
+                        cur.lift = tgt.lift;
+                        vel.x = vel.y = vel.w = vel.h = vel.lift = 0;
+                        renderThumb();
+                        rafId = 0;
+                        lastT = 0;
+                    } else {
+                        rafId = requestAnimationFrame(step);
+                    }
+                }
+
+                function ensureLoop() {
+                    if (!rafId) {
+                        lastT = 0;
+                        rafId = requestAnimationFrame(step);
+                    }
+                }
+
+                function glideTo(btn, withLift) {
+                    if (!btn) return;
+                    if (reducedMotion) {
+                        snapTo(btn);
+                        return;
+                    }
+                    var b = btnBox(btn);
+                    tgt.x = b.x;
+                    tgt.y = b.y;
+                    tgt.w = b.w;
+                    tgt.h = b.h;
+                    if (withLift) {
+                        tgt.lift = 1;
+                        clearTimeout(liftDropTimer);
+                        liftDropTimer = setTimeout(function () {
+                            if (!dragging) {
+                                tgt.lift = 0;
+                                ensureLoop();
+                            }
+                        }, 150);
+                    } else if (!dragging) {
+                        tgt.lift = 0;
+                    }
+                    ensureLoop();
+                }
+
+                function setPressed(target) {
+                    btns.forEach(function (b) {
+                        b.setAttribute("aria-pressed", b === target ? "true" : "false");
+                    });
+                }
+
+                function nearestBtn(px, py) {
+                    var best = btns[0];
+                    var bestDist = Infinity;
+                    for (var i = 0; i < btns.length; i++) {
+                        var b = btns[i];
+                        var cx = b.offsetLeft + b.offsetWidth / 2;
+                        var cy = b.offsetTop + b.offsetHeight / 2;
+                        var d = Math.hypot(px - cx, (py - cy) * 1.6);
+                        if (d < bestDist) {
+                            bestDist = d;
+                            best = b;
+                        }
+                    }
+                    return best;
+                }
+
+                function rubberBand(val, min, max) {
+                    if (val < min) return min - (min - val) * 0.22;
+                    if (val > max) return max + (val - max) * 0.22;
+                    return val;
+                }
+
+                // Initial placement (no animation on first paint).
+                snapTo(activeBtn());
+                lastSegW = seg.offsetWidth;
+                lastSegH = seg.offsetHeight;
+                if (document.fonts && document.fonts.ready) {
+                    document.fonts.ready.then(function () {
+                        if (!dragging && !rafId) snapTo(activeBtn());
+                    });
+                }
+                if (window.ResizeObserver) {
+                    new ResizeObserver(function () {
+                        var w = seg.offsetWidth;
+                        var h = seg.offsetHeight;
+                        // Only snap on real layout resizes; never interrupt an active glide.
+                        if (Math.abs(w - lastSegW) < 4 && Math.abs(h - lastSegH) < 4) return;
+                        lastSegW = w;
+                        lastSegH = h;
+                        if (!dragging) snapTo(activeBtn());
+                    }).observe(seg);
+                }
+
+                // Interactive press-and-drag across options (iOS 26 Liquid Glass feel).
+                seg.addEventListener("pointerdown", function (e) {
+                    if (e.button !== 0 || reducedMotion) return;
+                    var btn = e.target.closest && e.target.closest("button[data-block]");
+                    if (!btn) return;
+                    pointerId = e.pointerId;
+                    downX = e.clientX;
+                    downY = e.clientY;
+                    didDrag = false;
+                    dragging = true;
+                    var rect = seg.getBoundingClientRect();
+                    var localX = e.clientX - rect.left;
+                    grabOffsetX = localX - cur.x;
+                    if (grabOffsetX < 0 || grabOffsetX > cur.w) {
+                        grabOffsetX = cur.w / 2;
+                    }
+                    // Subtle glass lift immediately on press.
+                    tgt.lift = 0.65;
+                    ensureLoop();
+                });
+
+                window.addEventListener("pointermove", function (e) {
+                    if (!dragging || e.pointerId !== pointerId) return;
+                    var dx = e.clientX - downX;
+                    var dy = e.clientY - downY;
+                    if (!didDrag && Math.hypot(dx, dy) >= 6) {
+                        didDrag = true;
+                        seg.classList.add("is-dragging");
+                        if (seg.setPointerCapture) {
+                            try { seg.setPointerCapture(pointerId); } catch (_) {}
+                        }
+                    }
+                    if (!didDrag) return;
+                    var rect = seg.getBoundingClientRect();
+                    var px = e.clientX - rect.left;
+                    var py = e.clientY - rect.top;
+                    var over = nearestBtn(px, py);
+                    var overBox = btnBox(over);
+                    var minX = btns[0].offsetLeft;
+                    var maxX = seg.clientWidth - overBox.w - 3;
+                    tgt.x = rubberBand(px - grabOffsetX, minX, Math.max(minX, maxX));
+                    tgt.y = overBox.y;
+                    tgt.w = overBox.w;
+                    tgt.h = overBox.h;
+                    tgt.lift = 1.15;
+                    btns.forEach(function (b) {
+                        b.classList.toggle("is-hover-target", b === over);
+                    });
+                    ensureLoop();
+                });
+
+                function finishPointer(e, cancelled) {
+                    if (!dragging || (e && e.pointerId !== pointerId)) return;
+                    var wasDrag = didDrag;
+                    dragging = false;
+                    didDrag = false;
+                    seg.classList.remove("is-dragging");
+                    btns.forEach(function (b) { b.classList.remove("is-hover-target"); });
+                    if (e && seg.releasePointerCapture) {
+                        try { seg.releasePointerCapture(pointerId); } catch (_) {}
+                    }
+                    pointerId = null;
+
+                    if (wasDrag && !cancelled && e) {
+                        suppressClick = true;
+                        setTimeout(function () { suppressClick = false; }, 50);
+                        var rect = seg.getBoundingClientRect();
+                        var target = nearestBtn(e.clientX - rect.left, e.clientY - rect.top);
+                        var current = activeBtn();
+                        if (target && target !== current) {
+                            prevActive = current;
+                            setPressed(target);
+                            glideTo(target, false);
+                            if (window.htmx && window.htmx.ajax) {
+                                window.htmx.ajax("POST", target.getAttribute("hx-post"), {
+                                    values: { block: target.dataset.block },
+                                    target: "#session-header .block-badge",
+                                    select: "#session-header .block-badge",
+                                    swap: "outerHTML",
+                                    source: target,
+                                });
+                            }
+                        } else {
+                            glideTo(current, false);
+                        }
+                    } else if (!wasDrag) {
+                        tgt.lift = 0;
+                        ensureLoop();
+                    }
+                }
+
+                window.addEventListener("pointerup", function (e) { finishPointer(e, false); });
+                window.addEventListener("pointercancel", function (e) { finishPointer(e, true); });
+
+                // Tap / click / keyboard selection: spring-glide with Liquid Glass lift.
+                btns.forEach(function (btn) {
+                    btn.addEventListener("click", function (e) {
+                        if (suppressClick) {
+                            e.preventDefault();
+                            e.stopImmediatePropagation();
+                            return;
+                        }
+                        var current = activeBtn();
+                        prevActive = current;
+                        setPressed(btn);
+                        glideTo(btn, current !== btn);
+                    });
+                });
+
+                seg.addEventListener("htmx:afterRequest", function (e) {
+                    var xhr = e.detail && e.detail.xhr;
+                    var failed =
+                        !e.detail.successful ||
+                        (xhr && xhr.getResponseHeader("HX-Reswap") === "none");
+                    if (failed && prevActive) {
+                        setPressed(prevActive);
+                        glideTo(prevActive, true);
+                    }
+                    prevActive = null;
+                });
+            })();
             var sv = document.getElementById("select-visible");
             if (sv) {
                 sv.addEventListener("change", function (e) {
@@ -574,5 +997,6 @@
         </script>
         {% include "_exercise_list.html" %}
         <script src="/static/exercise-picker.js?v=2"></script>
+        <script src="/static/alerts.js?v=3"></script>
     </body>
 </html>
