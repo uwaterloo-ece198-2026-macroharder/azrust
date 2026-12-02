@@ -285,3 +285,19 @@ Full contract in [`docs/Server API Specification.md`](docs/Server API Specificat
 ## Release
 
 Pushing to `main` triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which installs the Tailwind CLI, runs `cargo test --lib`, builds release, and uploads a Linux x64 bundle (binary + `static/`) as the `azrust-linux-x64` artifact. Templates and migrations are compiled into the binary; keep the `dist/` layout intact when deploying — the server serves `./static` from its working directory.
+
+---
+
+## License
+
+Azrust is released under the **GNU General Public License v3.0** (GPL-3.0).
+The full text is in [`LICENSE`](LICENSE).
+
+In short: you may use, study, modify, and redistribute this server, including
+commercially, provided derivative works keep the same license and ship their
+source. It comes with no warranty — the server is advisory by design and the
+system is not a medical device.
+
+---
+
+Last update: Dec. 2, 2026
